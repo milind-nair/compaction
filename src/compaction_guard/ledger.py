@@ -154,13 +154,17 @@ def read_json(path, default):
 
 
 def write_json(path, data) -> None:
-    """Atomically replace a JSON file, so a killed process never leaves half a ledger."""
+    write_text(path, json.dumps(data, indent=2, ensure_ascii=False))
+
+
+def write_text(path, text: str) -> None:
+    """Atomically replace a file, so a killed process never leaves half a ledger."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, ensure_ascii=False)
+            handle.write(text)
         _retry(lambda: os.replace(tmp, path))
     except BaseException:
         try:

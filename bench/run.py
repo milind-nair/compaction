@@ -321,19 +321,16 @@ def main(argv=None) -> int:
     lock = threading.Lock()
     done = report.latest(records)
     meter = Meter(args.max_calls, used=sum(r.get("attempts", 0) for r in records))
-    recorded = meter.attempts
     with raw.open("a", encoding="utf-8") as handle:
         if cut_short:
             handle.write("\n")
 
         def save(record: dict, repeat: int) -> dict:
-            nonlocal recorded
             record.update(repeat=repeat, meta=meta)
             line = json.dumps(record, ensure_ascii=False) + "\n"
             error = record["error"] or record.get("quality_error")
             with lock:
                 records.append(record)
-                recorded += record["attempts"]
                 handle.write(line)
                 handle.flush()
                 if error:
@@ -369,6 +366,7 @@ def main(argv=None) -> int:
                 group.cancel()
             pool.shutdown(wait=True)  # calls already running finish; no new one can start
         if meter.code:  # keeps the attempts spent on discarded work, for --max-calls
+            recorded = sum(r.get("attempts", 0) for r in records)
             records.append({
                 "kind": "stop", "reason": meter.reason, "attempts": meter.attempts - recorded, "meta": meta,
             })

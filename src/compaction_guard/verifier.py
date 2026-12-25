@@ -66,6 +66,8 @@ def _anchors(text: str) -> list[str]:
 
 def _contains(haystack: str, anchor: str) -> bool:
     """Substring match that does not let "5" match "50" or "v1.5"."""
+    if anchor not in haystack:  # the usual case, and far cheaper than the pattern
+        return False
     pattern = re.escape(anchor)
     if anchor[0].isalnum():
         pattern = r"(?<![a-z0-9_])(?<!\d\.)" + pattern

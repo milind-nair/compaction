@@ -5,6 +5,9 @@ from __future__ import annotations
 from .ledger import CATEGORIES, Ledger
 from .llm import LLM, BadReply
 
+CHUNK_CHARS = 24_000  # transcript text for one model call
+MAX_BAD_REPLIES = 3  # in a row for the same text, before a caller gives up on it
+
 SYSTEM = """You maintain a ledger of load-bearing items for a long-running AI agent. The \
 ledger is checked after the agent's context is compacted, and anything missing is put back.
 
@@ -56,7 +59,7 @@ SCHEMA = {
 
 
 class Extractor:
-    def __init__(self, llm: LLM, max_chars: int = 24000) -> None:
+    def __init__(self, llm: LLM, max_chars: int = CHUNK_CHARS) -> None:
         self.llm = llm
         self.max_chars = max_chars
 

@@ -9,7 +9,10 @@ def _get(block, key, default=None):
     return block.get(key, default) if isinstance(block, dict) else getattr(block, key, default)
 
 
-def block_text(block, max_tool_chars: int) -> str:
+# ``max_tool_chars`` is where a tool call or result is cut; None keeps all of it.
+
+
+def block_text(block, max_tool_chars: int | None) -> str:
     kind = _get(block, "type")
     if kind == "text":
         return _get(block, "text", "")
@@ -26,13 +29,13 @@ def block_text(block, max_tool_chars: int) -> str:
     return ""
 
 
-def content_text(content, max_tool_chars: int = 2000) -> str:
+def content_text(content, max_tool_chars: int | None = 2000) -> str:
     if isinstance(content, str):
         return content
     return "\n".join(filter(None, (block_text(b, max_tool_chars) for b in content or [])))
 
 
-def render(messages, max_tool_chars: int = 2000) -> str:
+def render(messages, max_tool_chars: int | None = 2000) -> str:
     parts = []
     for message in messages:
         text = content_text(_get(message, "content", ""), max_tool_chars)

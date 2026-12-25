@@ -16,19 +16,17 @@ import time
 import traceback
 import uuid
 
-from ..extractor import Extractor
-from ..ledger import Item
-from ..llm import INTERNAL_ENV, LLM, BadReply, LLMError, default_llm
-from ..repairer import build_repair, keep_instructions
+from ..extractor import CHUNK_CHARS, MAX_BAD_REPLIES, Extractor
+from ..llm import INTERNAL_ENV, LLM, BadReply, LLMError, Usage, default_llm
+from ..repairer import build_repair, join_repair, keep_instructions, split_repair
 from ..verifier import HybridVerifier, PresenceVerifier
 from . import status as status_module
 from .memory import loaded_memory
 from .state import Session, log
 from .transcript import chunks, contains, preserved_text, read_new
 
-CHUNK_CHARS = 24_000
 MAX_BACKLOG_CHARS = 200_000  # oldest text is skipped when the plugin joins a long session
-MAX_FAILURES = 3
+MAX_FAILURES = MAX_BAD_REPLIES  # also failed calls in a row before the user is told
 STALE_PENDING = 7 * 86400  # seconds before another session's undelivered file is dropped
 
 
@@ -60,6 +58,13 @@ def repair_budget() -> int:
 
 def project_dir(data: dict) -> str:
     return os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ""
+
+
+def file_size(path: str) -> int | None:
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
 
 
 def timestamp() -> str:
@@ -256,10 +261,7 @@ def on_stop(data: dict, deadline: float) -> None:
 def on_pre_compact(data: dict, deadline: float) -> str:
     session = Session(data.get("session_id", ""))
     # Marked first, so a hook that is killed or locked out still leaves the mark.
-    try:
-        size = os.path.getsize(data.get("transcript_path") or "")
-    except OSError:
-        size = 0
+    size = file_size(data.get("transcript_path") or "") or 0
     session.dir.mkdir(parents=True, exist_ok=True)
     session.behind_path.write_text(str(size), encoding="utf-8")
     with session.lock(wait=max(0.0, deadline - time.monotonic() - 20)) as held:
@@ -315,10 +317,7 @@ def on_post_compact(data: dict, deadline: float) -> None:
     missing = [r.item for r in results if not r.present]
     repair = build_repair(missing, max_chars=repair_budget())
     transcript = data.get("transcript_path") or ""
-    try:
-        transcript_size = os.path.getsize(transcript)
-    except OSError:
-        transcript_size = None
+    usage = llm.usage if llm else Usage()
     report = {
         "id": uuid.uuid4().hex[:12],
         "time": timestamp(),
@@ -332,12 +331,12 @@ def on_post_compact(data: dict, deadline: float) -> None:
         "over_budget": [i.id for i in repair.dropped],
         "summary_chars": len(summary),
         "repair_chars": len(repair.text),
-        "model_calls": llm.usage.calls if llm else 0,
-        "input_tokens": llm.usage.input_tokens if llm else 0,
-        "output_tokens": llm.usage.output_tokens if llm else 0,
+        "model_calls": usage.calls,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
         "delivered": None,
         "transcript": transcript,
-        "transcript_size": transcript_size,
+        "transcript_size": file_size(transcript),
     }
     if behind is not None:
         report.update(behind=True, behind_size=behind, known={i.id: i.text for i in items})
@@ -365,15 +364,10 @@ def drop_kept(session: Session, report_id: str, text: str, data: dict) -> tuple[
     kept_messages = preserved_text(path, report["transcript_size"])
     if not kept_messages:
         return text, []
-    header, *blocks = text.split("\n- (")
-    items = []
-    for number_, block in enumerate(blocks):
-        category, _, body = block.partition(") ")
-        items.append(Item(str(number_), category, body, 0))
-    present = [r.present for r in PresenceVerifier().check(items, kept_messages)]
-    left = [block for block, here in zip(blocks, present) if not here]
-    kept = [item.text for item, here in zip(items, present) if here]
-    return "\n- (".join([header, *left]) if left else "", kept
+    header, items = split_repair(text)
+    results = PresenceVerifier().check(items, kept_messages)
+    left = [r.item for r in results if not r.present]
+    return join_repair(header, left), [r.item.text for r in results if r.present]
 
 
 def mark_delivered(session: Session, report_id: str, how: str, kept: list) -> None:

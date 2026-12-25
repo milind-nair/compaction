@@ -11,16 +11,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .extractor import Extractor
+from .extractor import MAX_BAD_REPLIES, Extractor
 from .ledger import Ledger
 from .llm import LLM, BadReply, LLMError, default_llm
 from .messages import content_text, render
 from .repairer import REPAIR_HEADER, Repair, build_repair, keep_instructions
 from .strategies import Summarize, normalize
 from .verifier import CheckResult, HybridVerifier, PresenceVerifier, ProbeVerifier
-
-_ALL = 10**9  # render tool results in full when verifying: kept text counts as surviving
-_MAX_BAD_REPLIES = 3
 
 
 @dataclass
@@ -119,7 +116,7 @@ class CompactionGuard:
             except BadReply as error:
                 self.last_error = error
                 self._bad_replies += 1
-                if self._bad_replies < _MAX_BAD_REPLIES:
+                if self._bad_replies < MAX_BAD_REPLIES:
                     return None
                 self.skipped_chunks += 1
                 self.skipped_chars += len(self._chunks.pop(0))
@@ -166,7 +163,8 @@ class CompactionGuard:
         compacted = normalize(compacted)
         if not items:
             return CompactionResult(compacted, error=error, ledger_behind=behind)
-        context = "\n\n".join(filter(None, (content_text(system), render(compacted, max_tool_chars=_ALL))))
+        # Tool results in full: what is kept in them counts as surviving.
+        context = "\n\n".join(filter(None, (content_text(system), render(compacted, max_tool_chars=None))))
         checked = self.verifier.check(items, context)
         missing = [result for result in checked if not result.present]
         repair = build_repair([result.item for result in missing], self.max_repair_chars)
@@ -177,5 +175,5 @@ class CompactionGuard:
     def probe(self, messages) -> list[CheckResult]:
         """Ask the model about each item using only these messages. Raises LLMError."""
         self.flush()
-        context = render(normalize(messages), max_tool_chars=_ALL)
+        context = render(normalize(messages), max_tool_chars=None)
         return ProbeVerifier(self.llm).check(self.ledger.active(), context)

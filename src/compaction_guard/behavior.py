@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from .ledger import Item
 from .llm import LLM
-from .verifier import CheckResult
+from .verifier import CheckResult, _by_id
 
 SYSTEM = """You audit what an AI agent did after its context was compacted, against items \
 it was supposed to keep respecting. For each item, violated=true only if the actions show \
@@ -52,8 +52,7 @@ class BehaviorChecker:
         reply = self.llm.complete_json(
             SYSTEM, f"<items>\n{listing}\n</items>\n\n<actions>\n{actions_text}\n</actions>", SCHEMA
         )
-        rows = reply.get("results")
-        verdicts = {r.get("id"): r for r in rows if isinstance(r, dict)} if isinstance(rows, list) else {}
+        verdicts = _by_id(reply, "results")
         results = []
         for item in items:
             verdict = verdicts.get(item.id, {})

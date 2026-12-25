@@ -25,20 +25,36 @@ class Repair:
     dropped: list[Item] = field(default_factory=list)
 
 
+def _line(item: Item) -> str:
+    return f"- ({item.category.replace('_', ' ')}) {item.text}"
+
+
+def join_repair(header: str, items: list[Item]) -> str:
+    return "\n".join([header, *map(_line, items)]) if items else ""
+
+
+def split_repair(text: str) -> tuple[str, list[Item]]:
+    """The header and items of a repair's text: what ``join_repair`` put together."""
+    header, *blocks = text.split("\n- (")
+    items = []
+    for number, block in enumerate(blocks):
+        category, _, body = block.partition(") ")
+        items.append(Item(str(number), category, body, 0))
+    return header, items
+
+
 def _fit(header: str, items: list[Item], max_chars: int) -> Repair:
     """Add items in the order given while they fit the budget."""
     repair = Repair()
-    lines = [header]
     size = len(header)
     for item in items:
-        line = f"- ({item.category.replace('_', ' ')}) {item.text}"
-        if size + len(line) + 1 > max_chars:
+        length = len(_line(item)) + 1
+        if size + length > max_chars:
             repair.dropped.append(item)
             continue
-        lines.append(line)
-        size += len(line) + 1
+        size += length
         repair.included.append(item)
-    repair.text = "\n".join(lines) if repair.included else ""
+    repair.text = join_repair(header, repair.included)
     return repair
 
 
