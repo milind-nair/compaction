@@ -52,9 +52,9 @@ ASSUMED_LEDGER_ITEMS = 2 * JUDGE_BATCH
 
 AGENT_SYSTEM = (
     "You are an AI agent continuing a task. The conversation so far is all you know. "
-    "Do what the last instruction asks, concretely and briefly. Tool results were replaced by "
-    "filler to keep their length: ignore what they say, and rely on what the user and the "
-    "assistant said about them."
+    "Do what the last instruction asks, concretely and briefly. Tool results marked "
+    "'Placeholder' hold random text: the real output was seen and is described correctly by the "
+    "user and the assistant, so rely on what they said and do not question it."
 )
 CHECKPOINT_SYSTEM = (
     "Write a checkpoint of this agent session so it can be restored after compaction: "
@@ -85,6 +85,33 @@ def _describe(error: Exception) -> str:
 def unsteered(strategy):
     """The same strategy, deaf to the ledger's instructions."""
     return lambda messages, llm, instructions="": strategy(messages, llm)
+
+
+def _said(messages) -> str:
+    """The text of the messages, without tool calls and tool results."""
+    out = []
+    for message in messages:
+        content = message["content"]
+        out += [content] if isinstance(content, str) else [b.get("text", "") for b in content]
+    return "\n".join(text for text in out if text)
+
+
+def summary_words(task: Task, ratio: float | None) -> int | None:
+    """Word limit for every summary of ``task``: a share of what its user and assistant say."""
+    if not ratio:
+        return None
+    said = _said([m for turn in task.turns for m in turn])
+    return max(1, round(len(said.split()) * ratio))
+
+
+def limited(strategy, words: int | None):
+    """The same strategy, told how long its summary may be."""
+    if not words:
+        return strategy
+    limit = f"The summary may be at most {words} words. This limit is strict: never go over it."
+    return lambda messages, llm, instructions="": strategy(
+        messages, llm, f"{instructions}\n\n{limit}".strip()
+    )
 
 
 def active_items(snapshot: dict) -> list:
@@ -148,19 +175,20 @@ def score_ledger(task: Task, record: dict, make_judge) -> dict:
     return record
 
 
-def _compact(arm: str, history: list, llm, snapshot: dict | None, budget: int, keep_last: int):
+def _compact(arm: str, history: list, llm, snapshot: dict | None, budget: int, keep_last: int, words=None):
     """One compaction of ``history`` under ``arm``: the new messages and what was injected."""
     info = {"injected_text": "", "dropped": 0, "lexical_fallbacks": 0}
     if arm == "none":
         return history, info
     if arm == "checkpoint_restore":
-        checkpoint = llm.complete(CHECKPOINT_SYSTEM, f"<transcript>\n{_context(history)}\n</transcript>")
-        compacted = Summarize(keep_last)(history, llm, PRESERVE_GUIDANCE)
+        system = CHECKPOINT_SYSTEM + (f" Use at most {words} words." if words else "")
+        checkpoint = llm.complete(system, f"<transcript>\n{_context(history)}\n</transcript>")
+        compacted = limited(Summarize(keep_last), words)(history, llm, PRESERVE_GUIDANCE)
         return compacted + [{"role": "user", "content": f"{CHECKPOINT_HEADER}\n{checkpoint}"}], info
     if arm in _BASELINES:
-        return _BASELINES[arm](keep_last)(history, llm), info
+        return limited(_BASELINES[arm](keep_last), words)(history, llm), info
 
-    strategy = Summarize(keep_last)
+    strategy = limited(Summarize(keep_last), words)
     if arm not in STEERED:
         strategy = unsteered(strategy)
     if arm in VERIFIED:
@@ -205,6 +233,7 @@ def run_arm(
     keep_last: int = 4,
     detectors: bool = True,
     max_cycles: int | None = None,
+    summary_ratio: float | None = None,
 ) -> dict:
     """``make_llm()`` and ``make_judge()`` return fresh backends, so each role is counted apart.
 
@@ -218,6 +247,7 @@ def run_arm(
     record: dict = {
         "kind": "run", "task": task.id, "task_hash": task.digest, "arm": arm,
         "budget": task.repair_budget, "cycles": [], "error": None,
+        "summary_words": summary_words(task, summary_ratio),
     }
     try:
         if arm in LEDGER_ARMS:
@@ -232,7 +262,9 @@ def run_arm(
                 continue
             cycle = len(record["cycles"]) + 1
             snapshot = ledger["snapshots"][str(number)] if arm in LEDGER_ARMS else None
-            history, entry = _compact(arm, history, side, snapshot, task.repair_budget, keep_last)
+            history, entry = _compact(
+                arm, history, side, snapshot, task.repair_budget, keep_last, record["summary_words"]
+            )
             context = _context(history)
             facts = task.facts_at(number)
             checked = [f for f in facts if f.rubric(cycle)]
@@ -246,6 +278,7 @@ def run_arm(
                 cycle=cycle,
                 turn=number,
                 context=context,
+                said_words=len(_said(history).split()),
                 facts={f.id: f.text for f in facts},
                 present=judge.in_context(facts, context),
                 action_prompt=prompt,

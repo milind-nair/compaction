@@ -76,7 +76,11 @@ def expand_turn(task_id: str, index: int, turn: dict) -> list:
     spec = turn.get("noise")
     if spec:
         call = f"toolu_{task_id}_{index}"
-        output = noise(spec["kind"], spec["lines"], f"{task_id}:{index}")
+        # Without this line, agents see output that does not fit the command and start doubting
+        # what the user and assistant said about it.
+        output = f"[Placeholder for the real output of: {spec['command']}]\n" + noise(
+            spec["kind"], spec["lines"], f"{task_id}:{index}"
+        )
         messages.append(
             {"role": "assistant", "content": [{"type": "tool_use", "id": call, "name": "bash", "input": {"command": spec["command"]}}]}
         )
