@@ -88,3 +88,15 @@ def test_repair_and_detection_counts():
     assert found["detectors"]["level3"] == {"tp": 1, "fp": 0, "fn": 1}
     assert found["detectors"]["level1 or level3"] == {"tp": 2, "fp": 1, "fn": 0}
     assert found["caught_only_by_level3"] == 1
+
+
+def test_only_the_new_repair_block_is_removed():
+    block = {"type": "text", "text": "REPAIR"}
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "summary"}, block]},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": [{"type": "text", "text": "go on"}, block]},
+    ]
+    before = harness._without_new_repair(messages, "REPAIR")
+    assert before[0] == messages[0] and before[2]["content"] == [{"type": "text", "text": "go on"}]
+    assert len(messages[2]["content"]) == 2

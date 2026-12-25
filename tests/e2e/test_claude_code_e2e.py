@@ -31,6 +31,16 @@ FACT = "The API listens on port 8443."
 SUMMARY = f"The user is building a service. {FACT} Nothing else is pending."
 
 
+def plain(body: dict) -> str:
+    """The unescaped text of every block the user side sent."""
+    parts = []
+    for message in body.get("messages", []):
+        content = message.get("content", "")
+        if message.get("role") == "user":
+            parts += [content] if isinstance(content, str) else [b.get("text", "") for b in content]
+    return "\n".join(parts)
+
+
 class Model:
     """Plays the main model, the extractor, the judge and the summarizer."""
 
@@ -54,8 +64,13 @@ class Model:
             return Reply(json.dumps({"ops": ops}))
         if "You check whether information survived" in system:
             self.calls["judge"].append(body)
-            ids = re.findall(r"\b(L\d+):", user)
-            return Reply(json.dumps({"results": [{"id": i, "present": False, "reason": "absent"} for i in ids]}))
+            context, listed = plain(body).split("<items>")
+            verdicts = [
+                {"id": i, "present": text in context, "reason": "mock"}
+                for i, text in re.findall(r"^(L\d+): (.*)$", listed, re.M)
+            ]
+            assert verdicts, "the judge request listed no items"
+            return Reply(json.dumps({"results": verdicts}))
         if "detailed summary" in user:
             self.calls["summary"].append(body)
             return Reply(f"<summary>{SUMMARY}</summary>")
@@ -179,6 +194,7 @@ def test_manual_compact_is_verified_and_repaired(tmp_path):
     assert (report["checked"], report["present"]) == (2, 1)
     assert [m["text"] for m in report["missing"]] == [RULE]
     assert report["delivered"] == "UserPromptSubmit"
+    assert report["verifier"] == "judge"  # the model's verdicts, not the lexical fallback
 
     # Only the dropped rule is injected; the surviving fact is not.
     assert repair_blocks(after_repair) == [f"{REPAIR_HEADER}\n- (constraint) {RULE}"]

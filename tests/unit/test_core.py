@@ -1,4 +1,8 @@
-from compaction_guard import LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
+import json
+import re
+import subprocess
+
+from compaction_guard import ClaudeCLI, LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
 from compaction_guard.llm import parse_json
 
 
@@ -80,3 +84,27 @@ def test_judge_overrules_a_lexical_match_and_falls_back_when_it_fails():
     context = "The retry limit is 5."
     assert HybridVerifier(Judge()).check(items, context)[0].present is False
     assert HybridVerifier(Broken()).check(items, context)[0].present is True
+
+
+def test_judge_batches_long_ledgers():
+    seen = []
+
+    class Judge(LLM):
+        def complete(self, system, prompt, **kwargs):
+            ids = re.findall(r"^(L\d+):", prompt, re.M)
+            seen.append(len(ids))
+            return json.dumps({"results": [{"id": i, "present": True} for i in ids]})
+
+    items = make(*[f"Fact number {n} holds." for n in range(95)]).active()
+    results = HybridVerifier(Judge()).check(items, "something unrelated")
+    assert seen == [40, 40, 15] and all(r.present for r in results)
+
+
+def test_cli_backend_reads_verbose_event_lists(monkeypatch):
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = json.dumps([{"type": "system"}, {"type": "result", "result": "hi", "usage": {"input_tokens": 3}}])
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
+    llm = ClaudeCLI(executable="claude")
+    assert llm.complete("s", "p") == "hi" and llm.usage.input_tokens == 3

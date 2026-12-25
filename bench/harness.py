@@ -55,6 +55,15 @@ def _context(messages) -> str:
     return render(messages, max_tool_chars=_ALL)
 
 
+def _without_new_repair(messages: list, text: str) -> list:
+    """Undo this compaction's injection. An identical earlier repair block stays."""
+    index = len(messages) - 1 if messages[-1].get("role") == "user" else 0
+    content = messages[index].get("content")
+    if not (isinstance(content, list) and content and content[-1].get("text") == text):
+        raise ValueError("the injected repair block was not where the guard puts it")
+    return messages[:index] + [dict(messages[index], content=content[:-1])] + messages[index + 1 :]
+
+
 def _usage(llm) -> dict:
     return asdict(llm.usage)
 
@@ -130,7 +139,7 @@ def run_arm(
             if result is not None:
                 before, injected, needless = present, [], []
                 if result.repair.text:
-                    unrepaired = context.replace(result.repair.text, "")
+                    unrepaired = _context(_without_new_repair(history, result.repair.text))
                     before = judge.in_context(facts, unrepaired)
                     injected = [i.id for i in result.repair.included]
                     already = judge.in_context(result.repair.included, unrepaired)

@@ -23,7 +23,7 @@ from .state import Session, log
 from .transcript import chunks, read_new
 
 CHUNK_CHARS = 24_000
-MAX_BACKLOG_CHARS = 200_000  # oldest text is skipped when the plugin joins a long session
+MAX_BACKLOG_CHARS = 96_000  # four model calls; older text is skipped when joining a long session
 MAX_FAILURES = 3
 
 
@@ -80,7 +80,8 @@ def catch_up(session: Session, state: dict, transcript_path: str, deadline: floa
             text = ""
         batches.append((f"{text}\n\n{extra}".strip(), end))
 
-    state["transcript"] = transcript_path
+    # Saved together: a new path with the old file's offset would skip its start.
+    state["transcript"], state["offset"] = transcript_path, offset
     for text, end in batches:
         if text.strip():
             if time.monotonic() >= deadline - 5:

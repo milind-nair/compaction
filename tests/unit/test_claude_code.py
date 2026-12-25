@@ -160,3 +160,15 @@ def test_hook_command_runs_exactly_once(shell, tmp_path):
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.decode("utf-8"))["hookSpecificOutput"]["additionalContext"] == "repair ¬é text"
     assert not (tmp_path / "errors.log").exists()
+
+
+def test_new_transcript_starts_at_the_beginning_even_if_the_first_call_fails(llm, tmp_path):
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    write(old, entry("user", "a long first conversation " * 20))
+    hooks.handle(event("Stop", old))
+    write(new, entry("user", "start of the second file"), entry("user", "more " * 200))
+    llm.fail = True
+    hooks.handle(event("Stop", new))
+    llm.fail = False
+    hooks.handle(event("Stop", new))
+    assert "start of the second file" in llm.prompts[-1]

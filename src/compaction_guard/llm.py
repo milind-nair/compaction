@@ -47,10 +47,10 @@ class LLM:
     def __init__(self) -> None:
         self.usage = Usage()
 
-    def complete(self, system: str, prompt: str, *, schema: dict | None = None, max_tokens: int = 4000) -> str:
+    def complete(self, system: str, prompt: str, *, schema: dict | None = None, max_tokens: int = 16000) -> str:
         raise NotImplementedError
 
-    def complete_json(self, system: str, prompt: str, schema: dict, *, max_tokens: int = 4000) -> dict:
+    def complete_json(self, system: str, prompt: str, schema: dict, *, max_tokens: int = 16000) -> dict:
         return parse_json(self.complete(system, prompt, schema=schema, max_tokens=max_tokens))
 
 
@@ -82,7 +82,7 @@ class AnthropicLLM(LLM):
         self.model = model
         self.effort = effort
 
-    def complete(self, system, prompt, *, schema=None, max_tokens=4000):
+    def complete(self, system, prompt, *, schema=None, max_tokens=16000):
         output_config: dict = {}
         if self.effort:
             output_config["effort"] = self.effort
@@ -114,7 +114,7 @@ class ClaudeCLI(LLM):
         self.model = model
         self.timeout = timeout
 
-    def complete(self, system, prompt, *, schema=None, max_tokens=4000):
+    def complete(self, system, prompt, *, schema=None, max_tokens=16000):
         if schema:
             system += "\n\nReply with one JSON object matching this schema and nothing else:\n" + json.dumps(schema)
         env = dict(os.environ, **{INTERNAL_ENV: "1"})
@@ -139,6 +139,10 @@ class ClaudeCLI(LLM):
                     errors="replace", timeout=self.timeout, env=env, cwd=cwd,
                 )
             reply = json.loads(done.stdout)
+            if isinstance(reply, list):  # the "verbose" setting prints every event
+                reply = next((e for e in reversed(reply) if e.get("type") == "result"), {})
+            if not isinstance(reply, dict) or "result" not in reply and not reply.get("is_error"):
+                raise ValueError(f"no result in the reply: {done.stdout[:200]!r} {done.stderr[:200]}")
         except (OSError, subprocess.TimeoutExpired, ValueError) as error:
             raise LLMError(f"claude CLI call failed: {error}") from error
         if done.returncode != 0 or reply.get("is_error"):

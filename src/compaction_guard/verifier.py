@@ -150,8 +150,11 @@ def _by_id(reply: dict, key: str) -> dict:
     return {r["id"]: r for r in rows if isinstance(r, dict) and "id" in r} if isinstance(rows, list) else {}
 
 
+JUDGE_BATCH = 40  # keeps each reply well inside the output limit
+
+
 class HybridVerifier:
-    """One batched judge call over every item, with the lexical check as the fallback.
+    """One judge call per batch of items over every item, with the lexical check as the fallback.
 
     Word overlap alone accepts a sentence whose file name and a few words survived
     while its actual claim did not, so the model's verdict wins in both directions.
@@ -168,11 +171,14 @@ class HybridVerifier:
         results = self.presence.check(items, context)
         if not items or not context.strip():
             return results
-        prompt = f"<context>\n{context}\n</context>\n\n<items>\n{_listing(items)}\n</items>"
-        try:
-            verdicts = _by_id(self.llm.complete_json(JUDGE_SYSTEM, prompt, JUDGE_SCHEMA), "results")
-        except LLMError:
-            return results
+        verdicts: dict = {}
+        for start in range(0, len(items), JUDGE_BATCH):
+            listing = _listing(items[start : start + JUDGE_BATCH])
+            prompt = f"<context>\n{context}\n</context>\n\n<items>\n{listing}\n</items>"
+            try:
+                verdicts.update(_by_id(self.llm.complete_json(JUDGE_SYSTEM, prompt, JUDGE_SCHEMA), "results"))
+            except LLMError:
+                break  # the lexical verdict stands for the rest
         for result in results:
             verdict = verdicts.get(result.item.id)
             if verdict and isinstance(verdict.get("present"), bool):
