@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -35,6 +36,9 @@ class BadReply(LLMError):
     """
 
 
+_RECORDING = threading.Lock()  # the verifier makes several calls at once
+
+
 @dataclass
 class Usage:
     calls: int = 0
@@ -42,12 +46,13 @@ class Usage:
     output_tokens: int = 0
 
     def record(self, usage: dict) -> None:
-        self.calls += 1
-        self.input_tokens += sum(
-            usage.get(key) or 0
-            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        )
-        self.output_tokens += usage.get("output_tokens") or 0
+        with _RECORDING:
+            self.calls += 1
+            self.input_tokens += sum(
+                usage.get(key) or 0
+                for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+            )
+            self.output_tokens += usage.get("output_tokens") or 0
 
 
 class LLM:

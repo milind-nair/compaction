@@ -10,6 +10,7 @@ its answers are graded against the ledger.
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from .ledger import Item
@@ -151,6 +152,7 @@ def _by_id(reply: dict, key: str) -> dict:
 
 
 JUDGE_BATCH = 40  # keeps each reply well inside the output limit
+JUDGE_WORKERS = 8  # batches judged at once, so that a long ledger fits in the hook's time limit
 
 
 class HybridVerifier:
@@ -158,7 +160,7 @@ class HybridVerifier:
 
     Word overlap alone accepts a sentence whose file name and a few words survived
     while its actual claim did not, so the model's verdict wins in both directions.
-    If the call fails, or omits an item, the lexical verdict stands.
+    If a call fails, or omits an item, the lexical verdict stands.
     """
 
     method = "judge"
@@ -171,14 +173,19 @@ class HybridVerifier:
         results = self.presence.check(items, context)
         if not items or not context.strip():
             return results
-        verdicts: dict = {}
-        for start in range(0, len(items), JUDGE_BATCH):
-            listing = _listing(items[start : start + JUDGE_BATCH])
-            prompt = f"<context>\n{context}\n</context>\n\n<items>\n{listing}\n</items>"
+
+        def judge(batch: list[Item]) -> dict:
+            prompt = f"<context>\n{context}\n</context>\n\n<items>\n{_listing(batch)}\n</items>"
             try:
-                verdicts.update(_by_id(self.llm.complete_json(JUDGE_SYSTEM, prompt, JUDGE_SCHEMA), "results"))
+                return _by_id(self.llm.complete_json(JUDGE_SYSTEM, prompt, JUDGE_SCHEMA), "results")
             except LLMError:
-                break  # the lexical verdict stands for the rest
+                return {}  # the lexical verdict stands for this batch
+
+        batches = [items[start : start + JUDGE_BATCH] for start in range(0, len(items), JUDGE_BATCH)]
+        verdicts: dict = {}
+        with ThreadPoolExecutor(JUDGE_WORKERS) as pool:
+            for reply in pool.map(judge, batches):
+                verdicts.update(reply)
         for result in results:
             verdict = verdicts.get(result.item.id)
             if verdict and isinstance(verdict.get("present"), bool):

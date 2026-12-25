@@ -107,7 +107,7 @@ def test_judge_batches_long_ledgers():
 
     items = make(*[f"Fact number {n} holds." for n in range(95)]).active()
     results = HybridVerifier(Judge()).check(items, "something unrelated")
-    assert seen == [40, 40, 15] and all(r.present for r in results)
+    assert sorted(seen) == [15, 40, 40] and all(r.present for r in results)
 
 
 def test_cli_backend_reads_verbose_event_lists(monkeypatch):
