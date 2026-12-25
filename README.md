@@ -12,6 +12,10 @@ In [our benchmark](#benchmark) this kept more than a plain summary, and beat re-
 whole ledger when the ledger was too big to re-inject. When everything fits, re-injecting all of
 it works just as well, and clearing old tool output without summarizing worked better still.
 
+That benchmark compresses far harder than Claude Code does. With Claude Code's
+[real `/compact`](bench/real_compact), the plugin **did not measurably improve the agent's answers**:
+93% of the required facts were right with it and 92% without.
+
 ```
 turns ──▶ extractor ──▶ ledger ──▶ verifier ──▶ repairer ──▶ back into context
           (small model)            ▲

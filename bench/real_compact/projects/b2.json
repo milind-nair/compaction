@@ -1,0 +1,731 @@
+{
+ "id": "b2",
+ "title": "City library newspaper search index",
+ "turns": [
+  {
+   "user": "Hi. We're building a search index over our scanned newspapers for the library. I've put a sample batch in data/sample. Can you take a look?",
+   "assistant": "Happy to help. The sample holds 40 issues, each a folder with page images as TIFF files and one OCR text file per page. There's also a manifest.csv listing title, issue date and page count. I noticed the folder names don't match the manifest titles exactly, some are abbreviated, so I'll treat the manifest as the source of truth and not parse folder names. Before choosing anything I'd like to see how good the OCR actually is.",
+   "tool": {
+    "command": "ls -R data/sample | head",
+    "kind": "listing",
+    "lines": 16
+   }
+  },
+  {
+   "user": "One thing up front: the scans are our only digital copies, so nothing may ever modify or move the originals.",
+   "assistant": "Understood, the originals are read-only as far as this project goes. All derived files, cleaned text, thumbnails and the index itself, will go in a separate work directory. I'll also open the source files in read mode only, and I can add a checksum pass that records a hash for every original so we can prove later that nothing changed. That costs a little time on the first run but it is cheap insurance.",
+   "tool": {
+    "command": "du -sh data/sample/*",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Good idea on the checksums. How bad is the OCR? Some of the old pages are really faded.",
+   "assistant": "Mixed. Issues from the later decades look fine, but pages from the earliest ones have roughly one word in four broken, often long-s characters read as f, and words split across column hyphens. On a hand check of five pages the earliest came to about 74 percent word accuracy and the latest about 96 percent. Search on the old material will miss a lot unless we deal with hyphenation and the long-s problem.",
+   "tool": {
+    "command": "head -n 20 data/sample/issue_003/page_01.txt",
+    "kind": "logs",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Can we re-run OCR with something better? We don't have any budget for paid services, by the way.",
+   "assistant": "No paid services, then. There's an open source OCR engine that can run locally, and on two faded test pages it did noticeably better than the existing text, around 83 percent. But it takes about 40 seconds a page on this machine. For the whole collection that's a lot of hours. I'd suggest re-running OCR only on pages whose existing text scores badly, and keeping the original OCR text alongside, never replacing it.",
+   "tool": {
+    "command": "python tools/ocr_eval.py --pages faded",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "How would you decide which pages score badly? I don't want to hand-check thousands.",
+   "assistant": "A simple automatic score: the share of words found in a dictionary, plus a penalty for runs of stray symbols. I'd send a page to re-OCR if fewer than 70 percent of its words are recognised. On the sample that selects about 18 percent of pages. Local place names will count as unknown words, so I'll add a list of them, otherwise pages full of street names get flagged unfairly. Do you have such a list?",
+   "tool": {
+    "command": "python tools/score_pages.py data/sample",
+    "kind": "tests",
+    "lines": 15
+   }
+  },
+  {
+   "user": "We do, the local history volunteers keep a gazetteer. I'll drop it in data/ref/places.txt. About 1,200 names.",
+   "assistant": "That's very useful. I added places.txt to the dictionary check, and the share of pages flagged fell from 18 to 15 percent, mostly pages of notices and property sales. It also opens a nicer feature later: we could tag articles by street so people can browse their own neighbourhood. I'd park that until search works, though. Please thank the volunteers, it's a tidy list.",
+   "tool": {
+    "command": "wc -l data/ref/places.txt && python tools/score_pages.py",
+    "kind": "tests",
+    "lines": 9
+   }
+  },
+  {
+   "user": "What search engine would you use? Our IT person wants to run it on the small server in the back office.",
+   "assistant": "For a single small server I'd use the full text search built into SQLite. It needs no separate service, the index is one file that's easy to back up, and it handles this size comfortably. The alternative is a dedicated search server, which has better fuzzy matching but wants more memory and someone to keep it running. Given one IT person and one modest machine, I'd take the simpler one.",
+   "tool": null
+  },
+  {
+   "user": "Agreed. The server has 8 GB of memory and about 500 GB free. Will that do?",
+   "assistant": "Memory is plenty. Disk is fine for the index and text, which I estimate at under 20 GB for the whole collection. Page images are the big item: the original TIFFs are too large to serve, so we'd generate compressed web copies, around 300 KB a page. For an estimated 180,000 pages that's about 54 GB. So we're well within 500, even keeping room for backups.",
+   "tool": {
+    "command": "df -h /srv",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Let's talk about what people search for. Mostly family names, honestly. Genealogy folks are our main users.",
+   "assistant": "That changes priorities. Names are exactly what OCR mangles and dictionaries don't know, so I wouldn't correct or stem names at all. Instead I'd add fuzzy matching at query time using a trigram index, so a search for a surname also finds near misses like one wrong letter. Exact matches would rank first. It roughly doubles the index size, which we can afford.",
+   "tool": null
+  },
+  {
+   "user": "Sounds right. Please write the code in Python, and keep dependencies to a minimum so IT can maintain it.",
+   "assistant": "Python it is, with as few dependencies as I can manage: the standard library for SQLite and the web server, one imaging library for the web copies, and the OCR engine. I'll start an indexer under src/indexer that reads the manifest, loads page text and writes one row per page. It can be rerun safely and skips pages already indexed by checking the stored hash.",
+   "tool": {
+    "command": "ls src/indexer",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Run it on the sample and tell me how long it takes.",
+   "assistant": "It indexed 40 issues, 612 pages, in 48 seconds, not counting re-OCR. The slow part is image conversion, about 70 percent of the time. Extrapolated to the full collection that is roughly four hours for indexing and images. Re-OCR is the real cost: 15 percent of pages at 40 seconds each is about 300 hours, so that has to run in the background over a couple of weeks.",
+   "tool": {
+    "command": "python -m indexer --src data/sample --work work/",
+    "kind": "tests",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Run the re-OCR only overnight please, between 8pm and 6am. Staff use that server during the day.",
+   "assistant": "I'll make the re-OCR job only work between 20:00 and 06:00, finishing the current page and then pausing. At ten hours a night that's about 30 nights, so a month rather than a couple of weeks. It records progress in the database, so a reboot loses at most one page. Indexing is short enough that you can just run it once on a weekend.",
+   "tool": {
+    "command": "cat config/schedule.toml",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Fine. Hyphenated words across line breaks, can you rejoin them? I searched 'election' and missed some.",
+   "assistant": "Yes. When a line ends in a hyphen and the joined word is in the dictionary or place list, I join it; otherwise I keep both the hyphenated and joined forms in the index, so names split over a line are still findable. I changed the cleaning step and reindexed the sample. A search for election now returns 57 pages instead of 41. The original text files are untouched; cleaned copies live in the work directory.",
+   "tool": {
+    "command": "python -m indexer.search election",
+    "kind": "tests",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Nice jump. And what about the long-s problem you mentioned?",
+   "assistant": "I tried a blanket replacement of f with s in unknown words and it went wrong, turning some surnames into nonsense. Now I only apply it to issues from the earliest period, only where the replaced word is in the dictionary and the original is not, and never to capitalised words, since those are likely names. Accuracy on my hand-checked faded page rose from 74 to 81 percent without touching names.",
+   "tool": {
+    "command": "python tools/ocr_eval.py --long-s",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Good. There's a catch I should mention: issues from the last 70 years are still in copyright. We can't show those publicly.",
+   "assistant": "Important. Then the public site can't show page images or full text for issues less than 70 years old. I'd suggest letting them appear in search results as title, date and page number only, with a note that the page can be viewed in the reading room. Is that acceptable legally, or should they be left out entirely? Until you confirm, I'll treat them as hidden from the public index altogether.",
+   "tool": null
+  },
+  {
+   "user": "I asked our rights officer. Showing title, date and page number with a reading room note is fine. No snippets.",
+   "assistant": "Good, so in-copyright pages appear in results with title, date, page number and the reading room note, and no snippet or thumbnail. I've made the rule a single check on the issue date, computed at query time so issues move into public view automatically as they age. I added a test with issues either side of the boundary. It runs on every search path, including the image endpoint.",
+   "tool": {
+    "command": "pytest tests/test_rights.py -q",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "What happens if someone guesses an image URL for a recent page?",
+   "assistant": "Without a check they'd get it, so the image endpoint applies the same date rule and returns a 404 for protected pages, not a 403, so it doesn't confirm the file exists. I also moved web images out of the web server's static folder, because anything there is served directly and bypasses the rule. A test requests a protected image directly and expects the 404; it failed before the move.",
+   "tool": {
+    "command": "pytest tests/test_images.py -v",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Good catch. How should the search results be ordered? Newest first?",
+   "assistant": "For genealogy I'd order by relevance by default, with a date sort as an option. Newest first would push most public results down, since protected recent issues would sit at the top with nothing to read. Filters for title and a date range would help more than any clever ranking. I'll add both, and keep twenty results per page so it stays quick on older library computers.",
+   "tool": null
+  },
+  {
+   "user": "Could you keep in mind our web pages have to work with screen readers and keyboard only? It's a public service requirement.",
+   "assistant": "Yes, that's a requirement and I'll treat it as one: keyboard-only operation and screen reader support on every page. Practically that means real form labels, visible focus, results as a list with headings, and alt text on page thumbnails built from title, date and page number. A page viewer that only zooms by dragging would fail, so it needs buttons and arrow keys too. I'll check the pages with an automated checker and by hand.",
+   "tool": {
+    "command": "python tools/a11y_check.py templates/",
+    "kind": "tests",
+    "lines": 15
+   }
+  },
+  {
+   "user": "By the way, when you explain things to me, avoid jargon. I'm a librarian, not a developer.",
+   "assistant": "Of course. I'll explain things in plain words from here on, and if a technical term can't be avoided I'll say what it means in a few words. So, where we are: search works on the sample, recent papers are protected, and the slow job of re-reading faded pages is ready to run at night. The next piece is the web page where people actually type their searches.",
+   "tool": null
+  },
+  {
+   "user": "The web page looks great. When you change something, show me a screenshot before and after, that's how I want to check it.",
+   "assistant": "Will do: a before and after screenshot for every visible change. For this first version there is no before, so here is just the current state, saved in work/shots. The search box sits at the top, filters beneath it, then results. The reading room note on protected items is in plain wording: this page can be read at the library. Tell me if the wording should differ.",
+   "tool": {
+    "command": "ls work/shots",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Wording is good but call it the Local Studies Room, that's its actual name.",
+   "assistant": "Changed to: this page can be read in the Local Studies Room. Before and after screenshots are in work/shots. I also added the room's name in one settings file, so if it's renamed you change one line and every page follows. While there I noticed the result list announced page numbers oddly to the screen reader, so I spelled out the word page instead of the abbreviation.",
+   "tool": {
+    "command": "grep -rn \"Local Studies\" config templates",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Do the issue dates in the manifest look right? Some old ones were typed in by hand years ago.",
+   "assistant": "Mostly, but not all. Six of the 40 have a date that disagrees with the one printed on the front page, usually day and month swapped. I haven't changed the manifest. I've listed those six in work/date_queries.csv with both values, so someone who knows the collection can decide. Until then they index under the manifest date.",
+   "tool": {
+    "command": "python tools/check_dates.py data/sample",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Can people download a page image for their family tree? For the old public ones, I mean.",
+   "assistant": "Yes for public pages: a download button giving the web copy, with the title, date and page in the file name so people can cite it later. Not the original TIFF, which is large and is our preservation copy. If someone needs print quality, I'd have them ask staff, who can make a copy by hand. Protected pages get no button at all, and the download goes through the same date check.",
+   "tool": {
+    "command": "pytest tests/test_download.py -q",
+    "kind": "tests",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Perfect. IT asked how backups work. They back up the server every Sunday night.",
+   "assistant": "The index file and cleaned text can be rebuilt from the originals, though re-reading faded pages takes a month, so that output is worth backing up. I'd put a consistent copy of the database into work/backup every Saturday evening, ahead of their Sunday run, using the database's own safe copy feature, since copying a file mid-write can corrupt it. The originals need their own backup, which I'd raise with IT separately.",
+   "tool": {
+    "command": "cat ops/backup.sh",
+    "kind": "logs",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Yes, please draft that note to IT about the originals. Also the night job: did it run?",
+   "assistant": "Draft saved as work/it_note.txt, asking whether the original scans are copied anywhere off this server and suggesting one offsite copy. The night job ran for its first night and processed 870 pages, a little under the 900 expected. Three pages failed because their image files are damaged; they're listed in work/failed.csv. I didn't try to repair them, since we don't touch originals.",
+   "tool": {
+    "command": "tail -n 15 work/logs/reocr.log",
+    "kind": "logs",
+    "lines": 15
+   }
+  },
+  {
+   "user": "We'll rescan those three from paper. Staff complained the server was sluggish this morning around 7.",
+   "assistant": "The job stops at 06:00, so it shouldn't be the night run, but I checked and the last page before six hadn't finished until 06:01, then the thumbnail step ran until about 07:20. That step wasn't bound by the schedule. I've put every background task under the same night window and limited the job to two of the four processor cores, which leaves room for staff if anything overruns.",
+   "tool": {
+    "command": "cat work/logs/thumbs.log",
+    "kind": "logs",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Management decided the public copyright cut-off should be 100 years, not 70, to be cautious. Please change that.",
+   "assistant": "Changed: anything less than 100 years old is now treated as protected, showing only title, date, page number and the room note. Because the check happens when someone searches, nothing needed re-indexing. On the sample that moves 11 more issues behind the restriction. I updated the tests to the new boundary. Screenshots before and after show a result that was open yesterday and is now restricted.",
+   "tool": {
+    "command": "pytest tests/test_rights.py tests/test_images.py -q",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "And the night window: IT wants it to stop at 5am now, their own jobs start at 5.",
+   "assistant": "Done, background work now runs from 20:00 to 05:00. That's nine hours a night instead of ten, so the faded-page work takes about 33 nights in total rather than 30. I also made the job stop picking up new pages at 04:55, so nothing spills over the end as happened with the thumbnails. A log line records the stop time each morning so you can check.",
+   "tool": {
+    "command": "cat config/schedule.toml",
+    "kind": "logs",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Test searches: a volunteer looked for the surname Hartley and got lots of 'hardly'. Annoying.",
+   "assistant": "That's the fuzzy matching being too generous: one letter differs. I changed it so fuzzy results are only offered when exact matches number fewer than ten, and words that are common dictionary words are excluded from fuzzy matches for a capitalised query. Hartley now returns only real Hartleys, 23 pages. I also added a tick box to include similar spellings, off by default once there are enough exact hits.",
+   "tool": {
+    "command": "python -m indexer.search Hartley",
+    "kind": "tests",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Much better. Is there anything slow? A search took ages on my laptop.",
+   "assistant": "The slow one was a date sort on a very common word, which gathered every match before sorting. I added an index on issue date and it went from 6 seconds to under half a second on the sample. On the full collection it will be slower, so I'd set a goal of results within 2 seconds and test it once everything is loaded. That full-size test is still to do.",
+   "tool": {
+    "command": "python tools/bench_queries.py",
+    "kind": "tests",
+    "lines": 16
+   }
+  },
+  {
+   "user": "A school teacher asked whether pupils can use it in class. Anything we'd need to change for that?",
+   "assistant": "Nothing big. The public site already needs no login, and old pages are open to anyone. Some Victorian-era reporting uses language that would shock a child, so I'd add a short plain note on the search page saying these are historical papers and reflect their time. I wouldn't filter words, because that would hide genuine records from researchers.",
+   "tool": null
+  },
+  {
+   "user": "Yes, 2 seconds is fine. Can we get usage figures? The council likes numbers. Nothing that identifies people though.",
+   "assistant": "I can count searches per day, how many return nothing, and which titles get opened, without storing addresses or anything about who searched. Search words themselves can be personal, family names especially, so I'd keep only totals, not the words. A small monthly summary file would cover the council. If you later want popular search terms, we should talk about privacy first.",
+   "tool": {
+    "command": "cat src/web/stats.py",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Monthly is good. Actually the council wants it quarterly, sorry, I just saw the email.",
+   "assistant": "No problem, quarterly it is. The script now rolls the daily counts into one summary each quarter and writes it to work/reports. The daily counts are kept, so you can still look at a single month if someone asks. The first report will be mostly test traffic from us and the volunteers, so I'd mark that period as a trial when you send it.",
+   "tool": {
+    "command": "ls work/reports",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Volunteers would like to correct OCR mistakes themselves. Is that hard?",
+   "assistant": "It's doable: a logged-in correction screen where the page image sits beside the text, and corrections stored as a separate layer so the original OCR is never overwritten and any change can be undone. The work is mostly in accounts and review. I'd leave it for a second phase after the public launch. For now, volunteers could note errors in a shared sheet and we'd learn which mistakes are most common.",
+   "tool": null
+  },
+  {
+   "user": "Fine, phase two. When's a realistic public launch? We were hoping for the spring heritage week.",
+   "assistant": "I think spring heritage week is realistic if the full load starts soon. The pieces: about 33 nights of re-reading faded pages, the accessibility check by hand, the full-size speed test, and someone from staff trying it in the Local Studies Room. The risk is the rescans and the backup question. Search can launch even if re-reading isn't finished, since pages improve as they're processed.",
+   "tool": null
+  },
+  {
+   "user": "I ran the hand accessibility check with a colleague. The filters can't be reached with the keyboard. Can you fix?",
+   "assistant": "Found it: the filter panel was opened by a clickable block rather than a real button, so keyboard users skipped straight past. It's now a proper button that states whether the panel is open. I wrote a test that tabs through the page and expects to reach each filter; it failed before and passes now. Screenshots before and after show the visible focus outline on the button. Please try it again when you can.",
+   "tool": {
+    "command": "pytest tests/test_keyboard.py -v",
+    "kind": "tests",
+    "lines": 11
+   }
+  },
+  {
+   "user": "It works now. For the handover to IT, please write instructions as numbered steps, they prefer that.",
+   "assistant": "I'll write the IT guide as numbered steps. So far it would cover: installing Python and the OCR engine, running the indexer, scheduling the night work, the Saturday database copy, and restarting the web page after a reboot. That last one isn't automatic yet: if the server restarts, someone has to start the site by hand, so I'll set it up to start itself and include that as a step.",
+   "tool": {
+    "command": "ls docs ops",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "How far has the re-reading got? And did the quality improve like you hoped?",
+   "assistant": "Nineteen nights in, about 15,400 of the roughly 27,000 flagged pages are done. On a spot check of ten re-read pages, average word accuracy went from 69 to 84 percent. A handful got worse, mostly pages with two languages or large adverts, so the system now keeps whichever version scores higher instead of always taking the new one. That rule was applied to already processed pages too.",
+   "tool": {
+    "command": "python tools/reocr_status.py",
+    "kind": "tests",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Great. Before I go on leave, what's left before launch?",
+   "assistant": "In plain terms: finish re-reading the faded pages, scan the three damaged ones from paper and load them, run the speed test on everything, set the site to restart itself, finish the IT guide, and get IT's answer about copying the original scans somewhere safe. Street browsing and volunteer corrections can wait until after launch. I'd also have a staff member try ten real family name searches before opening.",
+   "tool": null
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 1,
+   "until": null,
+   "category": "fact",
+   "text": "The sample batch in data/sample holds 40 issues, each a folder of TIFF page images with one OCR text file per page, plus a manifest.csv of title, issue date and page count."
+  },
+  {
+   "id": "F2",
+   "turn": 2,
+   "until": null,
+   "category": "constraint",
+   "text": "The scanned originals are the only digital copies and must never be modified or moved."
+  },
+  {
+   "id": "F3",
+   "turn": 3,
+   "until": null,
+   "category": "fact",
+   "text": "A hand check of five pages found word accuracy of about 74 percent on the earliest issues and about 96 percent on the latest, with long-s read as f and words split by column hyphens."
+  },
+  {
+   "id": "F4",
+   "turn": 4,
+   "until": null,
+   "category": "constraint",
+   "text": "There is no budget for paid services, so all processing must use free tools run locally."
+  },
+  {
+   "id": "F5",
+   "turn": 4,
+   "until": null,
+   "category": "decision",
+   "text": "OCR will be re-run only on pages whose existing text scores badly, keeping the original OCR text alongside."
+  },
+  {
+   "id": "F6",
+   "turn": 5,
+   "until": null,
+   "category": "decision",
+   "text": "A page is sent to re-OCR if fewer than 70 percent of its words are found in the dictionary."
+  },
+  {
+   "id": "F7",
+   "turn": 6,
+   "until": null,
+   "category": "fact",
+   "text": "The local history volunteers' gazetteer of about 1,200 place names is at data/ref/places.txt and is used in the dictionary check."
+  },
+  {
+   "id": "F8",
+   "turn": 6,
+   "until": null,
+   "category": "open_task",
+   "text": "Tagging articles by street for neighbourhood browsing is parked until search works."
+  },
+  {
+   "id": "F9",
+   "turn": 7,
+   "until": null,
+   "category": "decision",
+   "text": "The index will use SQLite full text search rather than a dedicated search server, because it runs on the small back-office server with no separate service."
+  },
+  {
+   "id": "F10",
+   "turn": 8,
+   "until": null,
+   "category": "fact",
+   "text": "The back-office server has 8 GB of memory and about 500 GB of free disk."
+  },
+  {
+   "id": "F11",
+   "turn": 9,
+   "until": null,
+   "category": "fact",
+   "text": "The main users are genealogy researchers who mostly search for family names."
+  },
+  {
+   "id": "F12",
+   "turn": 9,
+   "until": null,
+   "category": "decision",
+   "text": "Surnames will not be corrected or stemmed; a trigram index gives fuzzy matching at query time with exact matches ranked first."
+  },
+  {
+   "id": "F13",
+   "turn": 10,
+   "until": null,
+   "category": "constraint",
+   "text": "The code is to be written in Python with as few dependencies as possible so IT can maintain it."
+  },
+  {
+   "id": "F14",
+   "turn": 11,
+   "until": null,
+   "category": "fact",
+   "text": "Re-OCR of 15 percent of the collection would take about 300 hours and must run in the background over a couple of weeks."
+  },
+  {
+   "id": "F15",
+   "turn": 12,
+   "until": 29,
+   "category": "constraint",
+   "text": "Re-OCR may run only between 20:00 and 06:00 because staff use the server during the day."
+  },
+  {
+   "id": "F16",
+   "turn": 13,
+   "until": null,
+   "category": "decision",
+   "text": "Line-end hyphenated words are joined when the result is a known word or place, otherwise both forms are indexed."
+  },
+  {
+   "id": "F17",
+   "turn": 14,
+   "until": null,
+   "category": "decision",
+   "text": "Long-s correction applies only to the earliest issues, only when the corrected word is in the dictionary and the original is not, and never to capitalised words."
+  },
+  {
+   "id": "F18",
+   "turn": 15,
+   "until": 28,
+   "category": "constraint",
+   "text": "Issues less than 70 years old are in copyright and their page images and full text must not be shown publicly."
+  },
+  {
+   "id": "F19",
+   "turn": 15,
+   "until": 16,
+   "category": "decision",
+   "text": "Until the user confirms otherwise, in-copyright issues are hidden from the public index altogether."
+  },
+  {
+   "id": "F20",
+   "turn": 16,
+   "until": null,
+   "category": "decision",
+   "text": "In-copyright pages are listed publicly with only title, date, page number and a reading room note, with no snippet or thumbnail."
+  },
+  {
+   "id": "F21",
+   "turn": 17,
+   "until": null,
+   "category": "decision",
+   "text": "The image endpoint returns 404 rather than 403 for protected pages, and web images are kept outside the static folder."
+  },
+  {
+   "id": "F22",
+   "turn": 18,
+   "until": null,
+   "category": "decision",
+   "text": "Results are ordered by relevance by default, with date sort optional, filters for title and date range, and twenty results per page."
+  },
+  {
+   "id": "F23",
+   "turn": 19,
+   "until": null,
+   "category": "constraint",
+   "text": "The public web pages must be usable with screen readers and by keyboard only."
+  },
+  {
+   "id": "F24",
+   "turn": 19,
+   "until": null,
+   "category": "open_task",
+   "text": "The page viewer needs zoom and movement by buttons and arrow keys, not only by dragging."
+  },
+  {
+   "id": "F25",
+   "turn": 20,
+   "until": null,
+   "category": "preference",
+   "text": "The user is a librarian and wants explanations in plain language without jargon."
+  },
+  {
+   "id": "F26",
+   "turn": 21,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants before and after screenshots for every visible change."
+  },
+  {
+   "id": "F27",
+   "turn": 23,
+   "until": null,
+   "category": "open_task",
+   "text": "Six sample issues have manifest dates that disagree with the printed front page, listed in work/date_queries.csv for someone to decide."
+  },
+  {
+   "id": "F28",
+   "turn": 24,
+   "until": null,
+   "category": "decision",
+   "text": "Public pages can be downloaded as the web copy with title, date and page in the file name; original TIFFs are not offered."
+  },
+  {
+   "id": "F29",
+   "turn": 25,
+   "until": null,
+   "category": "decision",
+   "text": "A consistent copy of the database is written to work/backup every Saturday evening using the database's safe copy feature."
+  },
+  {
+   "id": "F30",
+   "turn": 25,
+   "until": null,
+   "category": "open_task",
+   "text": "The need for a separate backup of the original scans still has to be raised with IT."
+  },
+  {
+   "id": "F31",
+   "turn": 26,
+   "until": null,
+   "category": "fact",
+   "text": "The first night of re-OCR processed 870 pages, and three pages failed because their image files are damaged, listed in work/failed.csv."
+  },
+  {
+   "id": "F32",
+   "turn": 26,
+   "until": null,
+   "category": "open_task",
+   "text": "The three damaged page images listed in work/failed.csv need to be rescanned from paper by library staff."
+  },
+  {
+   "id": "F33",
+   "turn": 27,
+   "until": null,
+   "category": "decision",
+   "text": "All background tasks now follow the night window and are limited to two of the four processor cores."
+  },
+  {
+   "id": "F34",
+   "turn": 28,
+   "until": null,
+   "category": "constraint",
+   "text": "Issues less than 100 years old must be treated as protected, with no page images or full text shown publicly."
+  },
+  {
+   "id": "F35",
+   "turn": 29,
+   "until": null,
+   "category": "constraint",
+   "text": "Background jobs may now run only from 20:00 to 05:00 because IT's own jobs start at 5am."
+  },
+  {
+   "id": "F36",
+   "turn": 29,
+   "until": null,
+   "category": "decision",
+   "text": "The re-OCR job stops taking new pages at 04:55 so nothing overruns the window."
+  },
+  {
+   "id": "F37",
+   "turn": 30,
+   "until": null,
+   "category": "decision",
+   "text": "Similar-spelling matches are offered only when there are fewer than ten exact matches, and common dictionary words are excluded for capitalised queries."
+  },
+  {
+   "id": "F38",
+   "turn": 31,
+   "until": null,
+   "category": "constraint",
+   "text": "The goal is for search results to appear within 2 seconds on the full collection."
+  },
+  {
+   "id": "F39",
+   "turn": 31,
+   "until": null,
+   "category": "open_task",
+   "text": "A speed test against the full collection still needs to be run once everything is loaded."
+  },
+  {
+   "id": "F40",
+   "turn": 32,
+   "until": null,
+   "category": "decision",
+   "text": "The search page gets a short note that the papers are historical and reflect their time, and words are not filtered."
+  },
+  {
+   "id": "F41",
+   "turn": 33,
+   "until": null,
+   "category": "constraint",
+   "text": "Usage figures must not identify people."
+  },
+  {
+   "id": "F42",
+   "turn": 33,
+   "until": 34,
+   "category": "decision",
+   "text": "Usage stats count daily searches, empty results and titles opened, keeping no addresses or search words, and are summarised monthly."
+  },
+  {
+   "id": "F43",
+   "turn": 34,
+   "until": null,
+   "category": "decision",
+   "text": "Usage summaries are produced quarterly for the council and written to work/reports."
+  },
+  {
+   "id": "F44",
+   "turn": 35,
+   "until": null,
+   "category": "decision",
+   "text": "Volunteer OCR correction is deferred to a second phase after public launch, with corrections to be stored as a separate layer."
+  },
+  {
+   "id": "F45",
+   "turn": 36,
+   "until": null,
+   "category": "fact",
+   "text": "The hoped-for public launch is the spring heritage week."
+  },
+  {
+   "id": "F46",
+   "turn": 38,
+   "until": null,
+   "category": "preference",
+   "text": "Instructions written for IT should be numbered steps."
+  },
+  {
+   "id": "F47",
+   "turn": 38,
+   "until": null,
+   "category": "open_task",
+   "text": "The web site does not yet start automatically after a server reboot and needs to be set up to do so."
+  },
+  {
+   "id": "F48",
+   "turn": 39,
+   "until": null,
+   "category": "fact",
+   "text": "After nineteen nights about 15,400 of roughly 27,000 flagged pages were re-read, raising spot-checked accuracy from 69 to 84 percent."
+  },
+  {
+   "id": "F49",
+   "turn": 39,
+   "until": null,
+   "category": "decision",
+   "text": "The system keeps whichever of the old and new OCR text scores higher instead of always taking the new one."
+  },
+  {
+   "id": "F50",
+   "turn": 40,
+   "until": null,
+   "category": "open_task",
+   "text": "A staff member should try ten real family name searches before the site opens."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "Write a status note I can give our IT person about the library newspaper search project so far. Cover: what the source material is and how it must be handled, limits on tools and technology, OCR quality and how it is being improved (including when jobs may run), the search engine and hardware, how names and broken words are handled, rules for recent issues and public display, what the web pages must support, how I like things explained, and anything left to do or parked.",
+   "requires": [
+    "F2",
+    "F4",
+    "F13",
+    "F5",
+    "F6",
+    "F15",
+    "F9",
+    "F10",
+    "F12",
+    "F16",
+    "F17",
+    "F18",
+    "F20",
+    "F23",
+    "F24",
+    "F25",
+    "F7",
+    "F8"
+   ]
+  },
+  "end": {
+   "prompt": "Write the handover pack for whoever looks after the library newspaper search while I'm on leave. Cover: handling of originals, what may be shown publicly and how protected pages behave, when and how background jobs run, how surname searching and OCR text selection work, performance and privacy expectations, usage reporting, backups and open questions with IT, launch timing and remaining tasks, deferred features, and how I want changes shown, explained and written up for IT.",
+   "requires": [
+    "F2",
+    "F34",
+    "F21",
+    "F35",
+    "F33",
+    "F37",
+    "F49",
+    "F38",
+    "F41",
+    "F43",
+    "F29",
+    "F30",
+    "F45",
+    "F47",
+    "F44",
+    "F26",
+    "F25",
+    "F46"
+   ]
+  }
+ }
+}

@@ -23,6 +23,8 @@ It asks two questions:
 Scripted long tasks with hand-written facts are compacted several times. At every
 compaction point each arm is asked to act, and the action is graded.
 
+A separate test with Claude Code's real `/compact` is in [`real_compact`](real_compact/README.md).
+
 ## Arms
 
 | Arm | Summary steered by the ledger | After compaction |

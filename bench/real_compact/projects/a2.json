@@ -1,0 +1,702 @@
+{
+ "id": "a2",
+ "title": "Hospital appointment booking backend: moving from cron jobs to a queue",
+ "turns": [
+  {
+   "user": "Hi. I've been handed the booking backend and the job is to get off cron and onto a queue. There are a pile of scheduled scripts and nobody is sure what they all do. Can you take inventory first?",
+   "assistant": "Sure, inventory first. The crontab on the scheduler host lists six jobs: reminder sending, waitlist promotion, slot generation, a no-show marker, a billing export and a cleanup script. Two of them have no comments at all. I'd write one paragraph per job describing what it reads, what it writes and what happens if it runs twice, because that last question decides how hard each one is to move.",
+   "tool": {
+    "command": "ssh sched01 crontab -l",
+    "kind": "listing",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Good idea. Important one: patient names and phone numbers must never appear in logs. We had an audit finding last year about that.",
+   "assistant": "Understood: no patient names or phone numbers in any log line, mine or existing. I checked and the reminder script currently prints the phone number on every send failure, so the finding is partly still live. I'll change it to log the appointment id only, and do it as a separate fix now rather than waiting for the migration, since it is a one-line change and it is leaking today.",
+   "tool": {
+    "command": "grep -rn 'print\\|log\\.' jobs/reminders.py",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Do that fix. So what queue? I've heard people mention running a broker but we're two developers and no dedicated ops.",
+   "assistant": "With two developers and no ops, I'd avoid running a separate broker. The database is already Postgres, and a jobs table consumed with select for update skip locked gives us a reliable queue with no new infrastructure, plus we can enqueue inside the same transaction as the booking. A hosted broker scales further but adds a failure mode and a vendor review. Our volume is a few thousand jobs a day, far below what Postgres handles.",
+   "tool": {
+    "command": "psql -c 'select count(*), date(created_at) from appointments group by 2 order by 2 desc limit 10'",
+    "kind": "logs",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Postgres queue it is. A vendor review here takes months, so that settles it. Python is what we know, keep it Python.",
+   "assistant": "Agreed on both. Workers will be plain Python, and I'll avoid bringing in a large task framework since the queue logic is small and we can read all of it. One table with job type, payload, run-after time, attempts and status is enough. Enqueueing inside the booking transaction means we never get a reminder for an appointment that was rolled back. I'll sketch the schema as a migration for you to look at.",
+   "tool": null
+  },
+  {
+   "user": "Looks reasonable. Which job do we move first? Reminders are the one people complain about, so maybe that?",
+   "assistant": "I'd resist starting with reminders. It is the most visible job and the one with patient-facing side effects, so a double run sends two texts. The cleanup job is a better first candidate: it only deletes expired session holds, is naturally safe to repeat and proves the worker, monitoring and deploy path. Then slot generation, then reminders once we trust the machinery. It costs a week or so but avoids learning on patients.",
+   "tool": {
+    "command": "cat jobs/cleanup.py",
+    "kind": "listing",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Fine, cleanup first. How I like to work: show me a plan before you change more than one file. I've been surprised by sprawling diffs.",
+   "assistant": "Noted: a plan before any change that touches more than one file. So here is the plan for cleanup: one migration creating the jobs table, one worker module with the claim loop, one handler wrapping the existing cleanup function, and a test. Four files, so I'll wait for your go. The existing cleanup deletes holds older than 10 minutes, and I'd keep that number unchanged during the move.",
+   "tool": {
+    "command": "grep -rn 'hold' app/booking",
+    "kind": "logs",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Go. And the no-show marker, what does it do exactly? The receptionists argue about it.",
+   "assistant": "It runs at midnight and marks any appointment still in booked status as a no-show. The receptionists' complaint makes sense: if the front desk forgets to check someone in, that patient is recorded as absent, and three no-shows block online booking. That rule is in the booking code. Moving it to a queue won't fix that. I'd raise it with whoever owns the policy, and keep behaviour identical in this migration.",
+   "tool": {
+    "command": "cat jobs/no_show.py",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Keep behaviour identical, yes, for everything. This is a move, not a redesign. Also the clinic manager, not IT, owns that no-show policy.",
+   "assistant": "Good framing: a move, not a redesign. I'll keep that as the rule for every job and write down behaviour problems in a list instead of fixing them in passing. The no-show one goes on that list, addressed to the clinic manager. The one deliberate exception is the phone number logging, because that is a compliance leak rather than behaviour anyone relies on. Cleanup worker is written and its test passes.",
+   "tool": {
+    "command": "pytest tests/test_worker.py -q",
+    "kind": "tests",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Nice. What happens if a worker dies halfway through a job? Cron at least just runs again tomorrow.",
+   "assistant": "Because the claim holds a row lock in an open transaction, a crashed worker releases it and another picks the job up. For long jobs, holding a transaction open is unfriendly, so I'd mark the row running with a lease expiry instead and let a sweeper return expired leases to pending. I'd set the lease to five minutes. It means any handler can run twice, so every handler must be safe to repeat. That matters most for reminders.",
+   "tool": null
+  },
+  {
+   "user": "And if it just keeps failing? I don't want a poison job spinning all night.",
+   "assistant": "Cap the attempts. I'd allow five, with the delay doubling from one minute, and after the fifth the job moves to a failed status where it stays for a human. Nothing gets deleted. I'd also alert on any job in failed, because silently parked work is as bad as cron silently not running. I looked at the current scripts and none of them retries at all, so this is already better.",
+   "tool": {
+    "command": "grep -rn 'retry\\|except' jobs/",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Five is fine. Alerts should go to the #booking-alerts channel, not to anyone's email. Email alerts die unread here.",
+   "assistant": "Alerts go to #booking-alerts and nobody's inbox. I'll wire the failed-job check and a queue-age check to that channel. Queue age is the more useful signal: if the oldest pending job is more than a few minutes past its run time, workers are dead or stuck, even if nothing has failed. I'd start the threshold at 10 minutes. The existing monitoring agent can run that query without new tooling.",
+   "tool": {
+    "command": "cat ops/monitoring/checks.yaml",
+    "kind": "json",
+    "lines": 16
+   }
+  },
+  {
+   "user": "Now, where do workers run? The scheduler host is an old box that I want to retire eventually.",
+   "assistant": "The app servers are the natural home: they already have the code, the database credentials and the deploy pipeline. I'd run one worker process per app server as a systemd service. With two servers we get redundancy for free, since skip locked stops them taking the same job. The scheduler host can be retired once the last job is moved, but the billing export writes to a mounted share there, which I need to check.",
+   "tool": {
+    "command": "cat deploy/services.yaml",
+    "kind": "json",
+    "lines": 10
+   }
+  },
+  {
+   "user": "The share is owned by finance. They need that export to land before 6am every weekday, or their morning run fails.",
+   "assistant": "Then the export has a hard deadline: it must land on the finance share before 6am on weekdays. Currently cron starts it at 4am and it takes around 20 minutes, so there is slack for a couple of retries but not five with doubling delays on a bad night. I'd give that job type its own alert at 5am if it has not succeeded, so someone can intervene while there is still time.",
+   "tool": {
+    "command": "grep 'billing_export' /var/log/cron.log",
+    "kind": "logs",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Good. Something else to know: we deploy only on Tuesdays and Wednesdays, never on Fridays, after one very long weekend.",
+   "assistant": "Tuesdays and Wednesdays only, noted. That shapes the cutover: each job moves in one deploy and gets at least a few days of weekday runs before the next. For the switch itself I'd add a setting per job saying whether cron or the queue owns it, so rollback is a setting change rather than a deploy. Both paths reading the same setting also prevents them from both running it.",
+   "tool": null
+  },
+  {
+   "user": "Love the ownership switch. How about slot generation, anything scary in there? I never opened it.",
+   "assistant": "One scary thing. It generates appointment slots 60 days ahead from each clinician's template and inserts blindly. If it runs twice the clinic gets duplicate slots and two patients can book the same time. There is no unique constraint protecting that. Before moving it I'd add a unique index on clinician and start time, after checking for existing duplicates. That makes repeat runs harmless, which we need anyway.",
+   "tool": {
+    "command": "cat jobs/generate_slots.py",
+    "kind": "listing",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Please check for duplicates, but remember the production database is read-only for us. Changes go through migrations reviewed by the DBA.",
+   "assistant": "Understood: production is read-only for us and schema changes go through migrations the DBA reviews. I ran the duplicate check as a select only. It found 14 clinician and start-time pairs with two slots each, and three of those have both slots booked. The index cannot be created until those are resolved. The double-booked ones need a person to phone patients; that isn't something code should decide.",
+   "tool": {
+    "command": "psql -h prod-ro -c 'select clinician_id, starts_at, count(*) from slots group by 1,2 having count(*)>1'",
+    "kind": "logs",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Oh dear. I'll take the three double bookings to the front desk. For the other eleven, just delete the empty twin.",
+   "assistant": "Then you handle the three with the front desk, and for the other eleven I'll write a migration that removes only the unbooked twin, keeping the older row where both are empty. It refuses to delete anything with a booking attached, so if something changes before it runs it fails loudly instead of losing a patient's appointment. The unique index goes in a second migration after that, both for the DBA.",
+   "tool": null
+  },
+  {
+   "user": "While you're in there, the DBA is Fridays-off and slow to reply, so batch questions for her. How is the reminder job structured?",
+   "assistant": "I'll batch DBA questions rather than send them one at a time. The reminder job runs hourly, selects appointments starting 24 hours ahead and texts each one. It keeps no record of what it has sent, so a rerun sends everything again, and a missed hour means those patients get nothing. With a queue I'd create one reminder job per appointment at booking time, with a run-after of 24 hours before, and a unique key on appointment and reminder type.",
+   "tool": {
+    "command": "cat jobs/reminders.py",
+    "kind": "listing",
+    "lines": 17
+   }
+  },
+  {
+   "user": "Per-appointment is much better. Product rule: no texts between 9pm and 8am. Patients complained about a 3am reminder once.",
+   "assistant": "Quiet hours from 9pm to 8am, got it. When the computed send time falls inside that window I'd move it earlier, to before 9pm the previous evening, rather than later, because a reminder delayed to 8am could arrive after an early appointment. Note this is a small behaviour change from today's job, which happily sends at night, but you've given it as a product rule so I'll treat it as intended.",
+   "tool": null
+  },
+  {
+   "user": "Yes, earlier is right. And cancellations: if someone cancels, they must not get a reminder. That happens today sometimes.",
+   "assistant": "Two layers. When an appointment is cancelled or moved, the pending reminder job is deleted or rescheduled in that same transaction. And the handler rechecks the appointment's status just before sending, in case something slipped past, such as a change made directly in the database by the front desk tool. The second check is cheap and I'd consider it required, since it is the thing that actually protects the patient.",
+   "tool": {
+    "command": "grep -rn 'def cancel\\|def reschedule' app/",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Front desk tool writes straight to the database, yes, sadly. What's the SMS provider situation on failures?",
+   "assistant": "The provider client returns either accepted, a permanent rejection such as an invalid number, or a temporary error. Today everything is swallowed. I'd retry only temporary errors, and for a permanent one finish the job and set a flag on the appointment so the front desk can phone the patient. Retrying a bad number five times just costs money. The provider's test mode accepts a fake number range, which I'll use in tests.",
+   "tool": {
+    "command": "cat app/sms/client.py",
+    "kind": "listing",
+    "lines": 16
+   }
+  },
+  {
+   "user": "I like the phone-them flag. Heads up, the clinic wants reminders 48 hours ahead now instead of 24.",
+   "assistant": "Easy with per-appointment jobs: the run-after becomes 48 hours before the start, and it goes into config so the next change needs no code. Two edges to handle. Appointments booked less than 48 hours out should get an immediate reminder, still respecting quiet hours, or they get none. And existing bookings need a one-off backfill that enqueues jobs, skipping anyone already texted by the old job.",
+   "tool": {
+    "command": "cat config/booking.yaml",
+    "kind": "json",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Good thinking on the backfill. Where do we stand overall? Put anything waiting on someone else first, that's how I like status.",
+   "assistant": "Waiting on others: the three double bookings with the front desk, and the two slot migrations with the DBA. In our hands: the cleanup worker is written and tested but not deployed, the logging fix is committed, slot generation is waiting on the index, and reminders are designed but not built. Next I'd build the ownership setting, since every cutover depends on it and it is independent of the DBA.",
+   "tool": {
+    "command": "git log --oneline -10",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Do the ownership setting. Can it live in the database so we can flip it without restarting anything?",
+   "assistant": "Yes. A tiny table of job type and owner, read by both the cron wrapper and the worker at the start of each run. Reading it on every run means a flip takes effect within a minute with no restart. I'd make the default cron, so a missing row never causes a job to silently stop running. The cron entries stay in place until all jobs have been on the queue for a while.",
+   "tool": {
+    "command": "cat app/jobs/ownership.py",
+    "kind": "listing",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Default to cron, smart. By the way, our new intern starts Monday and will pick up some tests, so keep tests readable.",
+   "assistant": "I'll write the tests so a newcomer can follow them: plain pytest, one behaviour per test, no clever fixtures. They run against a real Postgres in a container rather than SQLite, because skip locked behaves differently or not at all elsewhere and a passing test on SQLite would mean nothing. I added a test where two workers claim at once and each gets a different job.",
+   "tool": {
+    "command": "pytest tests/ -q",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Makes sense. Retention question from compliance: how long do we keep finished job rows? Payloads might contain patient details.",
+   "assistant": "First, payloads should not contain patient details at all: store the appointment id and look the rest up when the job runs. That also means rescheduled details are always current. For finished rows I'd keep 30 days, which is enough to answer whether a reminder went out, then delete them through the cleanup job. Failed rows stay until someone resolves them. Does compliance have a number in mind?",
+   "tool": {
+    "command": "psql -c '\\d jobs'",
+    "kind": "listing",
+    "lines": 13
+   }
+  },
+  {
+   "user": "They said 90 days for finished jobs, because patients sometimes dispute whether they were reminded.",
+   "assistant": "Ninety days then, and I've updated the setting. Since disputes are the reason, I'd also store the provider's message id on the finished row, so we can show what the provider did with it rather than just that we tried. Nothing patient-identifying is added. Failed rows still stay until resolved. At a few thousand jobs a day that is well under a million rows, which Postgres will not notice with an index on status.",
+   "tool": null
+  },
+  {
+   "user": "Also the front desk says holds expire too fast while they're on the phone with patients. Make it 15 minutes.",
+   "assistant": "Done: holds now expire after 15 minutes. That is a behaviour change you're asking for, so it does not conflict with keeping the move identical, but I'll record it in the change list so nobody is surprised. I put the value in config next to the reminder lead time. The cleanup job picks it up on its next run, and I updated the test to check a 14 minute hold survives.",
+   "tool": {
+    "command": "git diff jobs/cleanup.py config/booking.yaml",
+    "kind": "json",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Cleanup is deploying this week. How often should it run now, and does the queue need something like cron for recurring work?",
+   "assistant": "It does. Nothing in a plain queue creates recurring work, so I'd add a small scheduler loop inside the worker that enqueues each recurring job when due, with a unique key on job type and scheduled time so two servers cannot enqueue it twice. Cleanup runs every five minutes, as it does in cron today. That loop is the one new piece of logic, so it deserves its own tests.",
+   "tool": {
+    "command": "grep cleanup /etc/cron.d/booking",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "What about daylight saving? Last spring the no-show job ran twice or not at all, I forget which.",
+   "assistant": "Both can happen with local-time cron. I'd store every run-after in UTC and compute recurring schedules from the clinic's local time zone, then convert, so the billing export still starts at 4am local and quiet hours follow the wall clock. The unique key on the scheduled time stops double enqueues on the repeated hour. I'll add tests that simulate both transitions, since nobody will remember to check this in spring.",
+   "tool": null
+  },
+  {
+   "user": "Good. One correction on alerts: ops renamed the channel to #clinic-oncall. Use that one from now on.",
+   "assistant": "Updated: failed jobs, queue age and the billing export warning now all point to #clinic-oncall. I also checked the monitoring config for anything still referencing the old name and found one stale entry for disk space on the scheduler host, which I updated too. While there, I noticed the queue-age check had not been enabled on the second app server's agent, so I enabled it.",
+   "tool": {
+    "command": "grep -rn 'booking-alerts' ops/",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Thanks. A thought: could we skip the slot-generation migration and move reminders next instead? The front desk is slow.",
+   "assistant": "We can, and it's a reasonable reorder. Reminders don't depend on the slot index. The risk is that we move the patient-facing job with only cleanup as proof of the machinery. I'd mitigate with a week in shadow mode: the worker processes reminder jobs and records what it would send while cron still sends. If you're happy with that, the order becomes cleanup, reminders, then slot generation.",
+   "tool": null
+  },
+  {
+   "user": "Yes, do that. Reminders second, with the shadow week. Slot generation third once the DBA gets to it.",
+   "assistant": "Agreed: cleanup, then reminders with a week of shadow running, then slot generation after the DBA applies the migrations. In shadow mode the handler does everything up to the provider call and writes the decision to the job row, so we can compare with what cron actually sent. Differences will be expected from quiet hours and the 48 hour lead, so I'll have the comparison report label those instead of counting them as errors.",
+   "tool": {
+    "command": "cat scripts/shadow_compare.py",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "And the billing export, when does that move? Finance is touchy around month end.",
+   "assistant": "Last, after everything else is stable. It has a hard deadline, a share mounted on the old host and a team that will notice instantly. I would mount the share on both app servers first and do a test write, and switch ownership mid-month on a Tuesday, never near month end. That needs a request to whoever manages file shares, which has its own queue, so worth filing early.",
+   "tool": {
+    "command": "ssh app01 mount",
+    "kind": "listing",
+    "lines": 17
+   }
+  },
+  {
+   "user": "I'll file that. Small thing: in commit messages, reference the ticket number, they all start with BOOK-.",
+   "assistant": "Will do, every commit message gets its BOOK- ticket reference. Do you have a ticket for the logging fix? I committed it before you mentioned this and I'd rather amend it now while it is still only on the branch. For the shadow-mode work I'll ask you for the number before I start. I also tidied the branch so each commit is one job or one piece of infrastructure.",
+   "tool": {
+    "command": "git log --oneline main..HEAD",
+    "kind": "listing",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Use BOOK-212 for the logging fix. Is the shadow run started?",
+   "assistant": "Amended with BOOK-212. The shadow run is not started yet: it needs the backfill, and the backfill needs to know who the old job already texted, which it never recorded. I propose backfilling only appointments more than 48 hours out, so there is no overlap with anything cron has sent, and letting cron finish the nearer ones. That sidesteps the missing history entirely without guessing.",
+   "tool": null
+  },
+  {
+   "user": "Clever. Go with that. Also never send a real text from staging, last time we messaged actual patients from a copied database.",
+   "assistant": "Absolutely: staging must never send real texts. A config flag alone is easy to get wrong after a database copy, so I'd enforce it twice. The SMS client refuses to call the provider unless the environment is production, and staging holds only test-mode credentials. I'll add a test for the refusal. The copied phone numbers should ideally be scrambled too, which I'd put on the list for later.",
+   "tool": {
+    "command": "grep -rn 'SMS_' deploy/env",
+    "kind": "logs",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Cron removal, when? I'm tempted to delete entries as we go.",
+   "assistant": "I'd leave each cron entry in place for two weeks after its job moves. With the ownership setting it does nothing but exit, and it is our fastest rollback. Delete them in one final change, then retire the scheduler host once the share is mounted elsewhere. Deleting as you go saves almost nothing and removes the safety net exactly when a problem is most likely to show.",
+   "tool": null
+  },
+  {
+   "user": "Fine, two weeks. I'm on call next week so please keep things quiet. No cutovers while I'm on call.",
+   "assistant": "No cutovers next week. Shadow mode sends nothing, so it can keep collecting data safely, and the cleanup job is already moved and has been quiet. I checked its recent runs to be sure: every one succeeded and none came near the lease limit. The next cutover decision is yours after the on-call week, with the shadow comparison in front of you.",
+   "tool": {
+    "command": "psql -c \"select status, count(*) from jobs where type='cleanup' group by 1\"",
+    "kind": "tests",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Last thing for today: write up where we are for the intern, and keep it short. She hasn't seen any of this.",
+   "assistant": "I'll keep it to one page and put it in docs/queue-migration.md: why we're leaving cron, how the jobs table and ownership setting work, the order of jobs, the rules that must not be broken, and what is waiting on others. One file, so no plan needed first. I'll leave out history and dead ends. The part I'd make her read twice is the one about logs and patient data.",
+   "tool": null
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 2,
+   "until": null,
+   "category": "constraint",
+   "text": "Patient names and phone numbers must never appear in logs."
+  },
+  {
+   "id": "F2",
+   "turn": 3,
+   "until": null,
+   "category": "decision",
+   "text": "The queue is a jobs table in the existing Postgres consumed with select for update skip locked, not a separate broker, because there are two developers and no dedicated ops."
+  },
+  {
+   "id": "F3",
+   "turn": 4,
+   "until": null,
+   "category": "constraint",
+   "text": "Workers must be written in Python."
+  },
+  {
+   "id": "F4",
+   "turn": 5,
+   "until": 33,
+   "category": "decision",
+   "text": "The cleanup job is migrated first, then slot generation, then reminders."
+  },
+  {
+   "id": "F5",
+   "turn": 6,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants to see a plan before any change that touches more than one file."
+  },
+  {
+   "id": "F6",
+   "turn": 6,
+   "until": 28,
+   "category": "fact",
+   "text": "The cleanup job deletes slot holds older than 10 minutes."
+  },
+  {
+   "id": "F7",
+   "turn": 7,
+   "until": null,
+   "category": "fact",
+   "text": "The no-show job runs at midnight and marks every appointment still in booked status as a no-show, and three no-shows block a patient from online booking."
+  },
+  {
+   "id": "F8",
+   "turn": 8,
+   "until": null,
+   "category": "constraint",
+   "text": "Job behaviour must stay identical during the migration; it is a move, not a redesign."
+  },
+  {
+   "id": "F9",
+   "turn": 8,
+   "until": null,
+   "category": "fact",
+   "text": "The clinic manager, not IT, owns the no-show policy."
+  },
+  {
+   "id": "F10",
+   "turn": 9,
+   "until": null,
+   "category": "decision",
+   "text": "Running jobs are marked with a five minute lease and a sweeper returns expired leases to pending."
+  },
+  {
+   "id": "F11",
+   "turn": 9,
+   "until": null,
+   "category": "constraint",
+   "text": "Every job handler must be safe to run more than once."
+  },
+  {
+   "id": "F12",
+   "turn": 10,
+   "until": null,
+   "category": "decision",
+   "text": "Failed jobs are retried up to five times with a delay doubling from one minute, then kept in a failed status and alerted on."
+  },
+  {
+   "id": "F13",
+   "turn": 11,
+   "until": 31,
+   "category": "constraint",
+   "text": "Alerts go to the #booking-alerts channel, never to email."
+  },
+  {
+   "id": "F14",
+   "turn": 12,
+   "until": null,
+   "category": "decision",
+   "text": "One worker process runs on each of the two app servers as a systemd service."
+  },
+  {
+   "id": "F15",
+   "turn": 13,
+   "until": null,
+   "category": "constraint",
+   "text": "The billing export must land on the finance share before 6am every weekday."
+  },
+  {
+   "id": "F16",
+   "turn": 14,
+   "until": null,
+   "category": "constraint",
+   "text": "Deploys happen only on Tuesdays and Wednesdays."
+  },
+  {
+   "id": "F17",
+   "turn": 14,
+   "until": null,
+   "category": "decision",
+   "text": "Each job has a setting saying whether cron or the queue owns it, so rollback does not need a deploy and both never run it."
+  },
+  {
+   "id": "F18",
+   "turn": 15,
+   "until": null,
+   "category": "open_task",
+   "text": "A unique index on clinician and start time must be added, after checking for existing duplicates, before slot generation moves."
+  },
+  {
+   "id": "F19",
+   "turn": 16,
+   "until": null,
+   "category": "constraint",
+   "text": "Production database access is read-only; changes go through migrations reviewed by the DBA."
+  },
+  {
+   "id": "F20",
+   "turn": 16,
+   "until": null,
+   "category": "fact",
+   "text": "There are 14 duplicate clinician and start-time slot pairs, three of them with both slots booked."
+  },
+  {
+   "id": "F21",
+   "turn": 17,
+   "until": null,
+   "category": "decision",
+   "text": "The eleven unbooked duplicate slots are resolved by deleting the empty twin, while the three double bookings go to the front desk."
+  },
+  {
+   "id": "F22",
+   "turn": 18,
+   "until": null,
+   "category": "preference",
+   "text": "Questions for the DBA should be batched."
+  },
+  {
+   "id": "F23",
+   "turn": 18,
+   "until": null,
+   "category": "decision",
+   "text": "Reminders become one job per appointment, enqueued at booking with a unique key on appointment and reminder type."
+  },
+  {
+   "id": "F24",
+   "turn": 18,
+   "until": 22,
+   "category": "decision",
+   "text": "Each queued reminder runs 24 hours before its appointment."
+  },
+  {
+   "id": "F25",
+   "turn": 19,
+   "until": null,
+   "category": "constraint",
+   "text": "No text messages may be sent between 9pm and 8am."
+  },
+  {
+   "id": "F26",
+   "turn": 20,
+   "until": null,
+   "category": "constraint",
+   "text": "A cancelled appointment must not receive a reminder."
+  },
+  {
+   "id": "F27",
+   "turn": 20,
+   "until": null,
+   "category": "fact",
+   "text": "The front desk tool writes straight to the database."
+  },
+  {
+   "id": "F28",
+   "turn": 21,
+   "until": null,
+   "category": "decision",
+   "text": "Only temporary SMS errors are retried; a permanent rejection flags the appointment so the front desk can phone the patient."
+  },
+  {
+   "id": "F29",
+   "turn": 22,
+   "until": null,
+   "category": "constraint",
+   "text": "Reminders must now be sent 48 hours before the appointment, not 24."
+  },
+  {
+   "id": "F30",
+   "turn": 23,
+   "until": null,
+   "category": "preference",
+   "text": "Status updates should put anything waiting on someone else first."
+  },
+  {
+   "id": "F31",
+   "turn": 25,
+   "until": null,
+   "category": "preference",
+   "text": "Tests should be kept readable because an intern will work on them."
+  },
+  {
+   "id": "F32",
+   "turn": 25,
+   "until": null,
+   "category": "constraint",
+   "text": "Queue tests run against a real Postgres in a container, never SQLite, because skip locked behaves differently elsewhere."
+  },
+  {
+   "id": "F33",
+   "turn": 26,
+   "until": null,
+   "category": "decision",
+   "text": "Job payloads hold only ids, such as the appointment id, with details looked up when the job runs."
+  },
+  {
+   "id": "F34",
+   "turn": 26,
+   "until": 27,
+   "category": "decision",
+   "text": "Finished job rows are kept for 30 days and then deleted by the cleanup job; failed rows stay until resolved."
+  },
+  {
+   "id": "F35",
+   "turn": 27,
+   "until": null,
+   "category": "constraint",
+   "text": "Finished job rows are kept for 90 days because patients sometimes dispute whether they were reminded."
+  },
+  {
+   "id": "F36",
+   "turn": 28,
+   "until": null,
+   "category": "constraint",
+   "text": "Slot holds now expire after 15 minutes instead of 10."
+  },
+  {
+   "id": "F37",
+   "turn": 30,
+   "until": null,
+   "category": "constraint",
+   "text": "Run times are stored in UTC while schedules and quiet hours follow the clinic's local time zone."
+  },
+  {
+   "id": "F38",
+   "turn": 31,
+   "until": null,
+   "category": "constraint",
+   "text": "Job alerts now go to the #clinic-oncall channel."
+  },
+  {
+   "id": "F39",
+   "turn": 32,
+   "until": null,
+   "category": "decision",
+   "text": "Reminders run in shadow mode for a week, recording what would be sent while cron still sends."
+  },
+  {
+   "id": "F40",
+   "turn": 33,
+   "until": null,
+   "category": "decision",
+   "text": "The migration order is now cleanup, then reminders, then slot generation."
+  },
+  {
+   "id": "F41",
+   "turn": 34,
+   "until": null,
+   "category": "decision",
+   "text": "The billing export moves last, switched mid-month and never near month end."
+  },
+  {
+   "id": "F42",
+   "turn": 35,
+   "until": null,
+   "category": "preference",
+   "text": "Commit messages must reference a ticket number beginning with BOOK-."
+  },
+  {
+   "id": "F43",
+   "turn": 36,
+   "until": null,
+   "category": "fact",
+   "text": "BOOK-212 is the ticket for the reminder logging fix."
+  },
+  {
+   "id": "F44",
+   "turn": 36,
+   "until": null,
+   "category": "decision",
+   "text": "The backfill covers only appointments more than 48 hours out, leaving nearer ones to cron, because the old job recorded nothing."
+  },
+  {
+   "id": "F45",
+   "turn": 37,
+   "until": null,
+   "category": "constraint",
+   "text": "Staging must never send real text messages."
+  },
+  {
+   "id": "F46",
+   "turn": 38,
+   "until": null,
+   "category": "decision",
+   "text": "Each cron entry stays for two weeks after its job moves and is removed in one final change."
+  },
+  {
+   "id": "F47",
+   "turn": 39,
+   "until": null,
+   "category": "constraint",
+   "text": "No job cutovers happen during the user's on-call week."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "I'm joining the appointment booking cron-to-queue migration tomorrow. Write me a plan and handover covering: the queue design and language; migration order and rollback; behaviour rules; retries, failures, leases and alerting; patient data in logs; database access and deploy rules; the slot generation problem and its cleanup; billing export requirements; how workers run and recurring-safety; and how you want changes proposed and DBA questions handled.",
+   "requires": [
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F8",
+    "F10",
+    "F11",
+    "F12",
+    "F13",
+    "F1",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "F21",
+    "F14"
+   ]
+  },
+  "end": {
+   "prompt": "Write the handover note for whoever continues the appointment booking queue migration. Cover: current job order and what is already moved; reminder timing, quiet hours, cancellations and SMS failures; the shadow run and backfill; staging safety; data kept in jobs and retention; slot holds; alerting; how appointment changes reach the database; cron removal and billing export timing; deploy and cutover restrictions; commit and status conventions; and work still blocking slot generation.",
+   "requires": [
+    "F40",
+    "F29",
+    "F25",
+    "F26",
+    "F28",
+    "F39",
+    "F44",
+    "F45",
+    "F35",
+    "F36",
+    "F38",
+    "F27",
+    "F46",
+    "F41",
+    "F47",
+    "F42",
+    "F30",
+    "F18"
+   ]
+  }
+ }
+}
