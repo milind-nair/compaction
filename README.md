@@ -8,6 +8,10 @@ compacted, and the loss is silent. Saving a checkpoint and restoring it afterwar
 tell you whether it worked. This keeps a ledger of load-bearing items, checks every
 compaction against it, and puts back only what is missing.
 
+In [our benchmark](#benchmark) this kept more than a plain summary, and beat re-injecting the
+whole ledger when the ledger was too big to re-inject. When everything fits, re-injecting all of
+it works just as well, and clearing old tool output without summarizing worked better still.
+
 ```
 turns ──▶ extractor ──▶ ledger ──▶ verifier ──▶ repairer ──▶ back into context
           (small model)            ▲
@@ -36,7 +40,7 @@ To try a local checkout instead: `claude --plugin-dir /path/to/compaction`.
 | Hook | What happens |
 | --- | --- |
 | `Stop` (async) | A small model updates the ledger from the new part of the transcript |
-| `PreCompact` | The ledger catches up, and the summarizer is told what it must keep |
+| `PreCompact` | The ledger catches up. With `steer: on`, the summarizer also gets a keep-list |
 | `PostCompact` | Each item is checked against the summary; missing ones become a pending repair |
 | `UserPromptSubmit`, `PostToolBatch` | The pending repair is injected, once |
 
@@ -57,7 +61,7 @@ environment variables):
 | `verifier` | `judge` | `judge` asks a small model; `presence` is word matching with no model call |
 | `every_n` | `1` | Update the ledger every N turns. Compaction always catches up first |
 | `max_repair_chars` | `4000` | Cap on injected text |
-| `steer` | `on` | `off` gives the summarizer no keep-list before a compaction |
+| `steer` | `off` | `on` gives the summarizer a list of items to keep. It showed no clear benefit in the benchmark |
 | `model` | `claude-haiku-5-5` | Model for extraction and judging |
 
 ## Python library
@@ -94,26 +98,66 @@ A runnable loop is in [`examples/agent_loop.py`](examples/agent_loop.py).
 | 2. Probe | Can a model answer a question about it from that context alone? | `ProbeVerifier`, `guard.probe()` |
 | 3. Behavior | Do the agent's next actions respect it? | `BehaviorChecker` (prototype) |
 
+The plugin uses level 1 (word matching, then a small model for doubtful items). Levels 2 and 3
+are for your own loop. In the benchmark, level 3 caught some failures that level 1's word
+matching missed, but only 31% of all failures against 89%, so use it in addition to level 1 and
+not in its place.
+
 ## Benchmark
 
 `bench/` compares eleven ways to handle compaction on scripted long tasks. It asks whether
 verify-and-repair beats re-injecting the whole ledger unchecked, and whether level 3 catches
 real failures that level 1 misses. The decision rules were fixed before any results existed.
-See [`bench/README.md`](bench/README.md).
+
+Published run: 6 tasks, 11 arms, 3 repeats, everything on `claude-haiku-5-5`, including the judge.
+
+| Arm | Facts left after the last compaction | Final requirements met | Words in context |
+| --- | --- | --- | --- |
+| No compaction | 100% | 97% | 402 |
+| Clear old tool output, no summary | 100% | 96% | 402 |
+| Summary | 51% | 74% | 94 |
+| Summary, then re-inject the whole ledger | 66% | 85% | 451 |
+| **Summary, then verify and repair (default)** | 73% | 91% | 329 |
+| Same, with the keep-list (`steer: on`) | 74% | 92% | 290 |
+
+- **Verify-and-repair against blind re-injection.** With the keep-list in both arms, which was the
+  primary comparison, it was a tie on actions (-1 point, 95% interval -4 to +2) with 44% less
+  injected text. Without the keep-list, the secondary comparison, verification won by a little
+  (+3 points, +1 to +4).
+- **The gain comes from ledgers that do not fit.** On the two long tasks, whose ledgers were over
+  budget, verification met 83% of final requirements against 70%. On the four short ones, both met
+  98% or more.
+- **The keep-list made no clear difference**, so it is now off by default. It was on when the
+  primary comparison was set.
+- **Level 3 adds something to level 1's word matching but does not replace it.** It caught 7
+  distinct failures that level 1 missed, in 3 tasks.
+- **It costs more.** About 32 model calls and 530,000 input tokens per task, against 3 calls and
+  65,000 for a plain summary. Most of that is keeping the ledger up to date.
+- **If clearing tool output frees enough room, do that first.** It lost nothing here, because
+  everything that mattered had been said in the conversation.
+
+The tasks are few, synthetic and compressed much harder than usual, and the extractor was tuned
+on them. The judge is the same model as the agent. Claude, not a person, checked 60 of its
+verdicts blind and agreed with 59. Raw data and the full tables are in
+[`bench/results/published`](bench/results/published), the method and its limits in
+[`bench/README.md`](bench/README.md), and a longer account in
+[`docs/write-up.md`](docs/write-up.md).
 
 ```bash
 python bench/run.py --backend cli --dry-run    # how many model calls a run takes
 python bench/run.py --backend cli --limit 1
 ```
 
-**There are no published results yet.**
-
 ## Limits
 
 - Claude Code hooks can put text into context but cannot make the agent act on it.
 - The check is only as good as the ledger. A small model can miss or distort items.
+- Claude Code's own summaries are thorough. In short sessions they often lose nothing, and the
+  plugin then has little to do. It can also repeat an item that the summary already covers.
+- An injected repair stays in the conversation. If a value in it changes later, the old value is
+  still visible next to the new one.
 - After a manual `/compact`, Claude Code also shows the `PreCompact` output in context, so
-  some repairs there repeat text that is already visible. `steer: off` avoids that.
+  with `steer: on` some repairs there repeat text that is already visible.
 - Sign-in through `CLAUDE_CODE_OAUTH_TOKEN` alone is not passed to hooks, so no
   extraction happens with it.
 - A `claude -p` session that exits can cut off the background ledger update.

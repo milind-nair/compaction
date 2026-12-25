@@ -35,8 +35,8 @@
     "steer": {
       "type": "string",
       "title": "Steer the summary",
-      "default": "on",
-      "description": "on, or off to give the summarizer no keep-list before compaction"
+      "default": "off",
+      "description": "on gives the summarizer a list of items to keep before compaction. It showed no clear benefit in the benchmark."
     }
   },
   "author": {

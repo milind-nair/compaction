@@ -1,6 +1,18 @@
 # Benchmark
 
-**There are no results yet.** Only small pilot runs have been made, to test the setup.
+**Results:** [`results/published`](results/published), from one run on 2026-12-25 (6 tasks, 11 arms,
+3 repeats, 4,579 model calls, no failed runs). By the rules below:
+
+- **Q1, primary: a cheaper tie.** `verify_repair` matches `steer_reinject` with 44% less injected
+  text (-1 point, 95% interval -4 to +2).
+- **Q1, secondary: verification wins.** `verify_only` beats `reinject_all` by 3 points (+1 to +4).
+- **Q2: level 3 adds value.** It caught 7 distinct failures that level 1 missed, in 3 tasks, with
+  precision 65%. It is no replacement: it caught 31% of all failures and level 1 caught 89%. Most
+  failures came from `truncation`, where nearly everything is lost. Level 1 here is word matching
+  alone, not the model-backed check that the plugin uses.
+
+After seeing these results we turned the keep-list off by default. `verify_repair` was the default
+when the rules were written; `verify_only` is the default now.
 
 It asks two questions:
 
@@ -19,8 +31,8 @@ compaction point each arm is asked to act, and the action is graded.
 | `steer_only` | yes | nothing |
 | `reinject_all` | no | the whole ledger, unchecked |
 | `steer_reinject` | yes | the whole ledger, unchecked |
-| `verify_only` | no | what verification finds missing |
-| `verify_repair` | yes | what verification finds missing (the shipped configuration) |
+| `verify_only` | no | what verification finds missing (the default now) |
+| `verify_repair` | yes | what verification finds missing (the default when the run was made) |
 
 All six summarize and keep the latest messages (`--keep-last`). Blind re-injection and
 repair share one budget, one block format and one injection point. The other arms are
@@ -100,8 +112,8 @@ python bench/run.py --backend cli --limit 1            # one task, using your cl
 python bench/run.py --backend api --repeats 3 --workers 4 --out bench/results/full
 python bench/run.py --backend api --repeats 3 --workers 4 --out bench/results/full --resume
 python bench/run.py --backend cli --repeats 3 --max-calls 1500 --out bench/results/full
-python bench/run.py --report-only bench/results/full   # rebuild summary.md, no model calls
-python bench/run.py --agreement bench/results/full/review.csv
+python bench/run.py --report-only bench/results/published   # rebuild summary.md, no model calls
+python bench/run.py --agreement bench/results/published/review.csv
 ```
 
 `--backend api` needs `pip install anthropic` and `ANTHROPIC_API_KEY`; `cli` needs a
@@ -142,7 +154,16 @@ the arm names are kept in `review_key.json`.
 Fill in `human_verdict` with yes or no without opening the key, then run `--agreement`
 for agreement and Cohen's kappa. A filled-in file is never overwritten.
 
+In the published run the `human_verdict` column was filled in by Claude (Opus), blind to the key,
+**not by a person**. It agreed with the judge on 59 of 60 verdicts (kappa 0.95). In `raw.jsonl.gz`
+the account name in leaked temporary paths was replaced with `user`; nothing else was changed.
+
 ## Limits
+
+- `none` and `observation_masking` keep the whole dialogue, about 400 words, which would fit in any
+  context window. The benchmark measures what heavy compaction loses, not when to compact.
+- With `--backend cli`, the CLI tells the model today's date. Some answers in every arm argue that
+  dates in the task have passed.
 
 - The agent's turns are scripted. Actions taken at a compaction point are graded but not
   fed back, so one mistake cannot compound.

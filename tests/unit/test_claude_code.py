@@ -96,6 +96,7 @@ def test_transcript_skips_bookkeeping_and_partial_lines(tmp_path):
 
 def test_stop_extracts_only_new_text_at_the_configured_cadence(llm, tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_EVERY_N", "2")
+    monkeypatch.setenv("COMPACTION_GUARD_STEER", "on")
     path = tmp_path / "t.jsonl"
     write(path, entry("user", "first turn"))
     assert hooks.handle(event("Stop", path)) == ""
@@ -414,11 +415,11 @@ def test_a_locked_out_pre_compact_is_behind_even_with_an_empty_ledger(llm, tmp_p
     assert "Fact 1." in session.take_pending()[1]
 
 
-def test_steering_can_be_switched_off(llm, monkeypatch):
+def test_steering_is_off_unless_asked_for(llm, monkeypatch):
     seed("Keep me.")
-    assert "Keep me." in hooks.handle(event("PreCompact"))
-    monkeypatch.setenv("COMPACTION_GUARD_STEER", "off")
     assert hooks.handle(event("PreCompact")) == ""
+    monkeypatch.setenv("COMPACTION_GUARD_STEER", "on")
+    assert "Keep me." in hooks.handle(event("PreCompact"))
 
 
 def test_a_claimed_repair_is_delivered_even_if_the_report_cannot_be_written(llm, monkeypatch):

@@ -7,6 +7,7 @@ to recompute every number.
 from __future__ import annotations
 
 import csv
+import gzip
 import json
 import random
 from pathlib import Path
@@ -42,9 +43,11 @@ def latest(records: list) -> dict:
 
 
 def load_records(path) -> list:
-    """Read raw.jsonl, skipping a line cut short by a killed run."""
-    records = []
-    for line in Path(path).read_text(encoding="utf-8").split("\n"):
+    """Read raw.jsonl, or else raw.jsonl.gz, skipping a line cut short by a killed run."""
+    path, records = Path(path), []
+    packed = path.with_name(path.name + ".gz")
+    data = path.read_bytes() if path.exists() or not packed.exists() else gzip.decompress(packed.read_bytes())
+    for line in data.decode("utf-8").split("\n"):
         try:
             records.append(json.loads(line))
         except ValueError:

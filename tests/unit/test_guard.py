@@ -87,15 +87,16 @@ def test_masking_blanks_only_old_results():
     assert out[2]["content"][0]["content"] == "A" * 50
 
 
-def test_compact_repairs_missing_item_and_passes_instructions():
+@pytest.mark.parametrize("steer", [False, True])
+def test_compact_repairs_missing_item_and_steers_only_when_asked(steer):
     llm = FakeLLM()
-    guard = CompactionGuard(llm=llm, strategy=Summarize(keep_last=2))
+    guard = CompactionGuard(llm=llm, strategy=Summarize(keep_last=2), steer=steer)
     messages = history()
     guard.observe(messages)
     result = guard.compact(messages)
     assert [r.item.text for r in result.missing] == ["Never deploy on Friday."]
     assert result.repair.text.startswith(REPAIR_HEADER)
-    assert any("Never deploy on Friday." in s for s in llm.systems if "compact an AI agent" in s)
+    assert any("Never deploy on Friday." in s for s in llm.systems if "compact an AI agent" in s) == steer
     assert_valid(result.messages)
     # the list ends with an assistant turn, so the repair joins the opening message
     assert result.messages[0]["content"][-1]["text"] == result.repair.text
