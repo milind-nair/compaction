@@ -19,6 +19,11 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest, windows-latest]
         python: ["3.9", "3.13"]
+        # One macOS job on Intel: two at once on arm64 often found no free runner.
+        exclude:
+          - {os: macos-latest, python: "3.9"}
+        include:
+          - {os: macos-15-intel, python: "3.9"}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
