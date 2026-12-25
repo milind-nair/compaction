@@ -11,9 +11,9 @@ import os
 
 import anthropic
 
-from compaction_guard.guard import CompactionGuard
-from compaction_guard.llm import AnthropicLLM
-from compaction_guard.strategies import Summarize
+from compaction_repair.guard import CompactionGuard
+from compaction_repair.llm import AnthropicLLM
+from compaction_repair.strategies import Summarize
 
 AGENT_MODEL = os.environ.get("AGENT_MODEL", "claude-opus-5-6")
 

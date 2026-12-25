@@ -6,14 +6,14 @@ import hashlib
 import json
 from dataclasses import asdict
 
-from compaction_guard.behavior import BehaviorChecker
-from compaction_guard.extractor import Extractor
-from compaction_guard.guard import CompactionGuard, _inject
-from compaction_guard.ledger import Item, Ledger
-from compaction_guard.messages import render
-from compaction_guard.repairer import build_repair, keep_instructions
-from compaction_guard.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
-from compaction_guard.verifier import JUDGE_BATCH, PresenceVerifier, ProbeVerifier
+from compaction_repair.behavior import BehaviorChecker
+from compaction_repair.extractor import Extractor
+from compaction_repair.guard import CompactionGuard, _inject
+from compaction_repair.ledger import Item, Ledger
+from compaction_repair.messages import render
+from compaction_repair.repairer import build_repair, keep_instructions
+from compaction_repair.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
+from compaction_repair.verifier import JUDGE_BATCH, PresenceVerifier, ProbeVerifier
 
 from .judge import Judge
 from .loader import Task

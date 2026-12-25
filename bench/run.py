@@ -29,10 +29,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-import compaction_guard  # noqa: E402
+import compaction_repair  # noqa: E402
 from bench import harness, loader, report  # noqa: E402
 from bench.judge import DEFAULT_JUDGE_MODEL  # noqa: E402
-from compaction_guard.llm import DEFAULT_MODEL, LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
+from compaction_repair.llm import DEFAULT_MODEL, LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
 
 BACKENDS = {"api": AnthropicLLM, "cli": ClaudeCLI}
 # Settings that must match for records from two invocations to be comparable.
@@ -153,7 +153,7 @@ def provenance(executable: str | None) -> dict:
 def source_hash() -> str:
     """Of the code that affects results, so that --resume cannot mix two versions of it."""
     bench = Path(harness.__file__).parent
-    paths = sorted(Path(compaction_guard.__file__).parent.glob("*.py"))  # not claude_code/
+    paths = sorted(Path(compaction_repair.__file__).parent.glob("*.py"))  # not claude_code/
     paths += [bench / f"{name}.py" for name in ("harness", "judge", "loader")]
     digest = hashlib.sha1()
     for path in paths:

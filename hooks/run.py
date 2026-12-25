@@ -9,7 +9,7 @@ if sys.version_info < (3, 9):
 
 try:
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "src"))
-    from compaction_guard.claude_code.hooks import main
+    from compaction_repair.claude_code.hooks import main
 
     main(sys.argv[1:])
 except Exception:  # a failing hook must not disturb the session, or run twice

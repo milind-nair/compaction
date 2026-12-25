@@ -12,9 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bench import harness, loader, report, run  # noqa: E402
 from bench.judge import CONTEXT_PROMPT, Judge  # noqa: E402
-from compaction_guard.llm import LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
-from compaction_guard.repairer import REPAIR_HEADER, build_repair  # noqa: E402
-from compaction_guard.verifier import JUDGE_SYSTEM  # noqa: E402
+from compaction_repair.llm import LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
+from compaction_repair.repairer import REPAIR_HEADER, build_repair  # noqa: E402
+from compaction_repair.verifier import JUDGE_SYSTEM  # noqa: E402
 
 
 class Fake(LLM):

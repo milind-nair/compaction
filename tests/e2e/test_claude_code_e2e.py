@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from compaction_guard.repairer import KEEP_HEADER, REPAIR_HEADER
+from compaction_repair.repairer import KEEP_HEADER, REPAIR_HEADER
 from mock_api import MockAPI, Reply, new_user_text
 
 ROOT = Path(__file__).resolve().parents[2]

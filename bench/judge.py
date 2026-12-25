@@ -7,7 +7,7 @@ to a lexical guess: without a verdict for every item after a retry, the run is a
 
 from __future__ import annotations
 
-from compaction_guard.llm import LLM, LLMError
+from compaction_repair.llm import LLM, LLMError
 
 DEFAULT_JUDGE_MODEL = "claude-sonnet-5-6"
 

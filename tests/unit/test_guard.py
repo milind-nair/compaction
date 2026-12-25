@@ -3,12 +3,12 @@ import re
 
 import pytest
 
-from compaction_guard.behavior import BehaviorChecker
-from compaction_guard.guard import CompactionGuard
-from compaction_guard.ledger import Ledger
-from compaction_guard.llm import LLM, BadReply, LLMError
-from compaction_guard.repairer import REPAIR_HEADER
-from compaction_guard.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
+from compaction_repair.behavior import BehaviorChecker
+from compaction_repair.guard import CompactionGuard
+from compaction_repair.ledger import Ledger
+from compaction_repair.llm import LLM, BadReply, LLMError
+from compaction_repair.repairer import REPAIR_HEADER
+from compaction_repair.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
 
 
 class FakeLLM(LLM):

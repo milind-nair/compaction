@@ -30,8 +30,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from bench.judge import Judge  # noqa: E402
 from bench.loader import Fact  # noqa: E402
 from bench.report import load_records, ratio  # noqa: E402
-from compaction_guard.claude_code.state import Session as PluginData  # noqa: E402
-from compaction_guard.llm import ClaudeCLI, find_claude  # noqa: E402
+from compaction_repair.claude_code.state import Session as PluginData  # noqa: E402
+from compaction_repair.llm import ClaudeCLI, find_claude  # noqa: E402
 
 MODEL = "claude-haiku-5-5"
 BLOCK = 5  # turns of one project before the session switches to the other

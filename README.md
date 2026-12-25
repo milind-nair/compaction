@@ -13,7 +13,7 @@ whole ledger when the ledger was too big to re-inject. When everything fits, re-
 it works just as well, and clearing old tool output without summarizing worked better still.
 
 That benchmark compresses far harder than Claude Code does. With Claude Code's
-[real `/compact`](bench/real_compact), the plugin **did not measurably improve the agent's answers**:
+[real `/compact`](https://github.com/milind-nair/compaction/tree/main/bench/real_compact), the plugin **did not measurably improve the agent's answers**:
 93% of the required facts were right with it and 92% without.
 
 ```
@@ -73,11 +73,14 @@ environment variables):
 The core runs on Python 3.9 or newer. The `api` extra, the Anthropic SDK, needs 3.10 or newer.
 
 ```bash
-pip install "compaction-guard[api] @ git+https://github.com/milind-nair/compaction"
+pip install "compaction-repair[api]"
 ```
 
+The library is called `compaction-repair` on PyPI. The `compaction-guard` package there is a
+different project by another author.
+
 ```python
-from compaction_guard import CompactionGuard, Summarize
+from compaction_repair import CompactionGuard, Summarize
 
 guard = CompactionGuard(strategy=Summarize(keep_last=4))
 
@@ -92,7 +95,7 @@ guard.probe(messages)                 # optional: can the model still use each i
 
 Compaction strategies are pluggable: `Truncate`, `MaskObservations`, `Summarize`,
 `StructuredState`, or any callable `(messages, llm, instructions="") -> messages`.
-A runnable loop is in [`examples/agent_loop.py`](examples/agent_loop.py).
+A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction/blob/main/examples/agent_loop.py).
 
 ## Three levels of check
 
@@ -143,9 +146,9 @@ Published run: 6 tasks, 11 arms, 3 repeats, everything on `claude-haiku-5-5`, in
 The tasks are few, synthetic and compressed much harder than usual, and the extractor was tuned
 on them. The judge is the same model as the agent. Claude, not a person, checked 60 of its
 verdicts blind and agreed with 59. Raw data and the full tables are in
-[`bench/results/published`](bench/results/published), the method and its limits in
-[`bench/README.md`](bench/README.md), and a longer account in
-[`docs/write-up.md`](docs/write-up.md).
+[`bench/results/published`](https://github.com/milind-nair/compaction/tree/main/bench/results/published), the method and its limits in
+[`bench/README.md`](https://github.com/milind-nair/compaction/blob/main/bench/README.md), and a longer account in
+[`docs/write-up.md`](https://github.com/milind-nair/compaction/blob/main/docs/write-up.md).
 
 ```bash
 python bench/run.py --backend cli --dry-run    # how many model calls a run takes
@@ -179,10 +182,10 @@ python -m pytest
 ```
 
 The end-to-end tests run the real `anthropic` SDK and the real `claude` CLI against a local
-mock of the Messages API ([`tests/e2e/mock_api.py`](tests/e2e/mock_api.py)), so they need no
+mock of the Messages API ([`tests/e2e/mock_api.py`](https://github.com/milind-nair/compaction/blob/main/tests/e2e/mock_api.py)), so they need no
 credentials and cost nothing. The Claude Code tests are skipped when `claude` is not
 installed. They test the wiring, not the quality of a model's extraction or judging.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/milind-nair/compaction/blob/main/LICENSE)
