@@ -32,7 +32,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 import compaction_guard  # noqa: E402
 from bench import harness, loader, report  # noqa: E402
 from bench.judge import DEFAULT_JUDGE_MODEL  # noqa: E402
-from compaction_guard.llm import DEFAULT_MODEL, LLM, AnthropicLLM, ClaudeCLI, LLMError  # noqa: E402
+from compaction_guard.llm import DEFAULT_MODEL, LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
 
 BACKENDS = {"api": AnthropicLLM, "cli": ClaudeCLI}
 # Settings that must match for records from two invocations to be comparable.
@@ -110,7 +110,10 @@ class Metered(LLM):
             try:
                 reply = self.llm.complete(system, prompt, **kwargs)
             except LLMError as error:
-                self.meter.failed(str(error))
+                if isinstance(error, BadReply):  # the service answered: no sign of a limit or outage
+                    self.meter.succeeded()
+                else:
+                    self.meter.failed(str(error))
                 if last:
                     error.retried = True  # tells the judge not to ask again
                     raise

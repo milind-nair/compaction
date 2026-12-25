@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bench import harness, loader, report, run  # noqa: E402
 from bench.judge import CONTEXT_PROMPT, Judge  # noqa: E402
-from compaction_guard.llm import LLM, AnthropicLLM, ClaudeCLI, LLMError  # noqa: E402
+from compaction_guard.llm import LLM, AnthropicLLM, BadReply, ClaudeCLI, LLMError  # noqa: E402
 from compaction_guard.repairer import REPAIR_HEADER, build_repair  # noqa: E402
 from compaction_guard.verifier import JUDGE_SYSTEM  # noqa: E402
 
@@ -601,3 +601,31 @@ def test_an_interrupt_or_error_starts_no_queued_work(tmp_path, monkeypatch, wher
     calls = len(Fake.seen)
     assert records[-1]["attempts"] + sum(r["attempts"] for r in records[:-1]) == calls
     assert calls < 40  # one whole group takes more
+
+
+def test_bad_replies_are_retried_but_are_no_sign_of_a_limit():
+    class Unusable(Fake):
+        def complete(self, *args, **kwargs):
+            self.usage.calls += 1
+            raise BadReply("model stopped with max_tokens: rate limit")  # the text is not judged either
+
+    meter = run.Meter()
+    for number in range(1, 6):
+        with pytest.raises(BadReply) as caught:
+            run.Metered(Unusable(), meter).complete("s", "p")
+        assert caught.value.retried and meter.attempts == 2 * number
+    assert meter.code == 0 and meter.failures == 0
+
+
+def test_a_skipped_chunk_is_an_error_not_a_thinner_ledger():
+    class Choking(Fake):
+        bad = 3  # enough for the guard to give the first turns up, during observe()
+
+        def complete(self, system, prompt, **kwargs):
+            if Choking.bad and "ledger of load-bearing" in system:
+                Choking.bad -= 1
+                return "no json here"
+            return super().complete(system, prompt, **kwargs)
+
+    record = harness.extract_ledger(small_task(), Choking, Fake)
+    assert "skipped 1 piece" in record["error"] and "quality" not in record

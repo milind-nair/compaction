@@ -106,7 +106,8 @@ The run stops, saving nothing for the work it interrupted, when:
 - `--max-calls N` model attempts have been made (exit 3). The cap covers agent and judge
   calls, failed ones included, and `--resume` counts the attempts already in `raw.jsonl`,
   so raise it to carry on. Retries inside the `claude` CLI itself are not visible.
-- an error looks like a usage or rate limit, or 4 calls in a row fail (exit 4).
+- an error looks like a usage or rate limit, or 4 calls in a row fail (exit 4). A reply
+  that arrives but is unusable is retried, and does not count towards either.
 
 Ctrl+C (exit 130) and an unexpected error (exit 1) stop the same way: queued work is
 cancelled, running calls finish and the outputs are written.
@@ -114,6 +115,9 @@ cancelled, running calls finish and the outputs are written.
 Each prints the command that resumes. `--resume` also refuses if the library or the
 harness, judge or loader code has changed. Each record holds the git commit, whether the
 tree was dirty and, for `cli`, the CLI version.
+
+If extraction had to give up on any part of a transcript, the ledger is recorded as
+failed rather than scored as if complete.
 
 A run writes `raw.jsonl` (contexts, actions, ledgers and every verdict), `summary.md`,
 `review.csv` and `review_key.json`. A failed step is recorded, not guessed; `--resume`

@@ -107,7 +107,10 @@ def extract_ledger(task: Task, make_llm, make_judge) -> dict:
             guard.observe(turn)
             if number not in task.compact_after and number != end:
                 continue
-            if guard.flush() is None:
+            flushed = guard.flush()
+            if guard.skipped_chunks:  # the guard gives up on a chunk after repeated bad replies
+                raise RuntimeError(f"extraction skipped {guard.skipped_chunks} piece(s) of the transcript")
+            if flushed is None:
                 raise guard.last_error
             record["snapshots"][str(number)] = guard.ledger.to_dict()
             dropped = build_repair(guard.ledger.active(), task.repair_budget).dropped
