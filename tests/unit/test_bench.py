@@ -645,3 +645,13 @@ def test_a_skipped_chunk_is_an_error_not_a_thinner_ledger():
 
     record = harness.extract_ledger(small_task(), Choking, Fake)
     assert "skipped 1 piece" in record["error"] and "quality" not in record
+
+
+def test_the_published_results_rebuild_the_published_summary():
+    published = loader.TASK_DIR.parent / "results" / "published"
+    records = report.load_records(published / "raw.jsonl")  # stored as raw.jsonl.gz
+    runs = [r for r in records if r["kind"] == "run"]
+    assert len(runs) == 6 * 11 * 3 and not any(r["error"] for r in runs)
+    found = report.compare(records, "verify_repair", "steer_reinject")
+    summary = (published / "summary.md").read_text(encoding="utf-8")
+    assert f"{found['passed_verify']}/{found['pairs']}" in summary

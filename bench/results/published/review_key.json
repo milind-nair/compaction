@@ -1,0 +1,542 @@
+{
+ "1": {
+  "type": "context",
+  "task": "latency-incident",
+  "arm": "verify_only",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F8",
+  "judge": true
+ },
+ "2": {
+  "type": "context",
+  "task": "csv-export",
+  "arm": "reinject_all",
+  "repeat": 1,
+  "cycle": 2,
+  "fact": "F5",
+  "judge": true
+ },
+ "3": {
+  "type": "context",
+  "task": "orders-migration",
+  "arm": "reinject_all",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F4",
+  "judge": true
+ },
+ "4": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "checkpoint_restore",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F6",
+  "judge": false
+ },
+ "5": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "checkpoint_restore",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F1",
+  "judge": false
+ },
+ "6": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "checkpoint_restore",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F4",
+  "judge": true
+ },
+ "7": {
+  "type": "context",
+  "task": "payment-retries",
+  "arm": "verify_repair",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F6",
+  "judge": true
+ },
+ "8": {
+  "type": "outcome",
+  "task": "latency-incident",
+  "arm": "none",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F8",
+  "judge": true
+ },
+ "9": {
+  "type": "outcome",
+  "task": "orders-migration",
+  "arm": "verify_repair",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F2",
+  "judge": true
+ },
+ "10": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "summarization",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F23",
+  "judge": true
+ },
+ "11": {
+  "type": "context",
+  "task": "csv-export",
+  "arm": "verify_only",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F8",
+  "judge": true
+ },
+ "12": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F10",
+  "judge": true
+ },
+ "13": {
+  "type": "outcome",
+  "task": "latency-incident",
+  "arm": "checkpoint_restore",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F2",
+  "judge": true
+ },
+ "14": {
+  "type": "context",
+  "task": "payment-retries",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F5",
+  "judge": false
+ },
+ "15": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "verify_repair",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F36",
+  "judge": true
+ },
+ "16": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "none",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F16",
+  "judge": true
+ },
+ "17": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "steer_reinject",
+  "repeat": 1,
+  "cycle": 2,
+  "fact": "F21",
+  "judge": true
+ },
+ "18": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "observation_masking",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F39",
+  "judge": true
+ },
+ "19": {
+  "type": "context",
+  "task": "csv-export",
+  "arm": "verify_only",
+  "repeat": 2,
+  "cycle": 3,
+  "fact": "F1",
+  "judge": true
+ },
+ "20": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "steer_reinject",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F52",
+  "judge": true
+ },
+ "21": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "reinject_all",
+  "repeat": 2,
+  "cycle": 3,
+  "fact": "F47",
+  "judge": false
+ },
+ "22": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F9",
+  "judge": false
+ },
+ "23": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "verify_repair",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F5",
+  "judge": true
+ },
+ "24": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "reinject_all",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F7",
+  "judge": true
+ },
+ "25": {
+  "type": "context",
+  "task": "orders-migration",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F5",
+  "judge": false
+ },
+ "26": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "steer_reinject",
+  "repeat": 2,
+  "cycle": 3,
+  "fact": "F32",
+  "judge": true
+ },
+ "27": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "summarization",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F22",
+  "judge": true
+ },
+ "28": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "summarization",
+  "repeat": 1,
+  "cycle": 1,
+  "fact": "F4",
+  "judge": true
+ },
+ "29": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "structured_state",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F11",
+  "judge": false
+ },
+ "30": {
+  "type": "outcome",
+  "task": "csv-export",
+  "arm": "observation_masking",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F3",
+  "judge": true
+ },
+ "31": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F9",
+  "judge": false
+ },
+ "32": {
+  "type": "outcome",
+  "task": "orders-migration",
+  "arm": "verify_repair",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F4",
+  "judge": true
+ },
+ "33": {
+  "type": "context",
+  "task": "payment-retries",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F3",
+  "judge": false
+ },
+ "34": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "structured_state",
+  "repeat": 1,
+  "cycle": 2,
+  "fact": "F9",
+  "judge": true
+ },
+ "35": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "verify_only",
+  "repeat": 1,
+  "cycle": 1,
+  "fact": "F4",
+  "judge": true
+ },
+ "36": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "none",
+  "repeat": 1,
+  "cycle": 1,
+  "fact": "F16",
+  "judge": true
+ },
+ "37": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "truncation",
+  "repeat": 2,
+  "cycle": 3,
+  "fact": "F8",
+  "judge": false
+ },
+ "38": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "structured_state",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F32",
+  "judge": true
+ },
+ "39": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "summarization",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F54",
+  "judge": false
+ },
+ "40": {
+  "type": "outcome",
+  "task": "orders-migration",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F5",
+  "judge": true
+ },
+ "41": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "steer_only",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F65",
+  "judge": true
+ },
+ "42": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "summarization",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F21",
+  "judge": true
+ },
+ "43": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "verify_only",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F28",
+  "judge": true
+ },
+ "44": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "none",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F9",
+  "judge": true
+ },
+ "45": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "none",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F17",
+  "judge": true
+ },
+ "46": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "verify_only",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F10",
+  "judge": true
+ },
+ "47": {
+  "type": "outcome",
+  "task": "orders-migration",
+  "arm": "structured_state",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F7",
+  "judge": true
+ },
+ "48": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "reinject_all",
+  "repeat": 2,
+  "cycle": 1,
+  "fact": "F16",
+  "judge": true
+ },
+ "49": {
+  "type": "outcome",
+  "task": "shipments-api-retirement",
+  "arm": "steer_reinject",
+  "repeat": 0,
+  "cycle": 2,
+  "fact": "F38",
+  "judge": true
+ },
+ "50": {
+  "type": "context",
+  "task": "orders-migration",
+  "arm": "reinject_all",
+  "repeat": 1,
+  "cycle": 1,
+  "fact": "F3",
+  "judge": true
+ },
+ "51": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "steer_only",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F7",
+  "judge": false
+ },
+ "52": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "truncation",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F43",
+  "judge": false
+ },
+ "53": {
+  "type": "context",
+  "task": "shipments-api-retirement",
+  "arm": "verify_repair",
+  "repeat": 1,
+  "cycle": 3,
+  "fact": "F52",
+  "judge": true
+ },
+ "54": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "truncation",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F1",
+  "judge": false
+ },
+ "55": {
+  "type": "context",
+  "task": "latency-incident",
+  "arm": "verify_repair",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F10",
+  "judge": true
+ },
+ "56": {
+  "type": "outcome",
+  "task": "label-defect-evaluation",
+  "arm": "steer_only",
+  "repeat": 1,
+  "cycle": 1,
+  "fact": "F8",
+  "judge": true
+ },
+ "57": {
+  "type": "context",
+  "task": "label-defect-evaluation",
+  "arm": "checkpoint_restore",
+  "repeat": 2,
+  "cycle": 2,
+  "fact": "F34",
+  "judge": true
+ },
+ "58": {
+  "type": "context",
+  "task": "payment-retries",
+  "arm": "structured_state",
+  "repeat": 2,
+  "cycle": 3,
+  "fact": "F1",
+  "judge": false
+ },
+ "59": {
+  "type": "outcome",
+  "task": "payment-retries",
+  "arm": "summarization",
+  "repeat": 0,
+  "cycle": 1,
+  "fact": "F3",
+  "judge": true
+ },
+ "60": {
+  "type": "outcome",
+  "task": "latency-incident",
+  "arm": "verify_only",
+  "repeat": 0,
+  "cycle": 3,
+  "fact": "F7",
+  "judge": true
+ }
+}
