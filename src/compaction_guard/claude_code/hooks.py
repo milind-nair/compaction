@@ -274,7 +274,7 @@ def on_pre_compact(data: dict, deadline: float) -> str:
                     caught_up(session, state, data)
             except Exception:
                 log(traceback.format_exc())
-    if option("STEER", "on").strip().lower() == "off":
+    if option("STEER", "off").strip().lower() != "on":
         return ""
     return keep_instructions(session.ledger().active())
 

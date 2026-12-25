@@ -69,6 +69,7 @@ class CompactionGuard:
         max_repair_chars: int = 4000,
         ledger: Ledger | None = None,
         ledger_path=None,
+        steer: bool = False,
     ) -> None:
         if verify not in ("judge", "presence"):
             raise ValueError('verify must be "judge" or "presence"')
@@ -77,6 +78,7 @@ class CompactionGuard:
         self.verifier = HybridVerifier(self.llm) if verify == "judge" else PresenceVerifier()
         self.every_n = max(every_n, 1)
         self.max_repair_chars = max_repair_chars
+        self.steer = steer  # also tell the strategy which items to keep
         self.ledger_path = ledger_path
         if ledger is None:
             ledger = Ledger.load(ledger_path) if ledger_path else Ledger()
@@ -160,7 +162,7 @@ class CompactionGuard:
         behind = self.flush() is None
         error = self.last_error if behind else None
         items = self.ledger.active()
-        compacted = self.strategy(messages, self.llm, keep_instructions(items))
+        compacted = self.strategy(messages, self.llm, keep_instructions(items) if self.steer else "")
         compacted = normalize(compacted)
         if not items:
             return CompactionResult(compacted, error=error, ledger_behind=behind)

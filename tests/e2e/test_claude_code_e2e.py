@@ -260,10 +260,11 @@ def test_a_backend_that_cannot_work_is_reported_to_the_user_once(tmp_path):
     assert not any("is not recording this session" in text_of(body) for body in model.calls["main"])
 
 
-def test_manual_compact_is_verified_and_repaired(tmp_path):
+@pytest.mark.parametrize("steer", ["off", "on"])
+def test_manual_compact_is_verified_and_repaired(tmp_path, steer):
     model = Model()
     with MockAPI(model) as api:
-        claude = Claude(tmp_path, api.url)
+        claude = Claude(tmp_path, api.url, COMPACTION_GUARD_STEER=steer)
         try:
             claude.say(f"Project rule: {RULE}")
             claude.say(FACT)
@@ -278,8 +279,8 @@ def test_manual_compact_is_verified_and_repaired(tmp_path):
     assert claude.errors() == ""
     # The hooks drove the real CLI backend for extraction and judging.
     assert model.calls["extract"] and model.calls["judge"]
-    # PreCompact's instructions reached the summarizer.
-    assert KEEP_HEADER[:40] in json.dumps(model.calls["summary"][0])
+    # PreCompact's keep-list reaches the summarizer only when asked for.
+    assert (KEEP_HEADER[:40] in json.dumps(model.calls["summary"][0])) == (steer == "on")
 
     report = json.loads(claude.state_file("reports.json").read_text(encoding="utf-8"))[-1]
     assert (report["checked"], report["present"]) == (2, 1)

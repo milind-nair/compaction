@@ -28,8 +28,8 @@ ARMS = {
     "steer_only": "summary steered by the ledger; no repair",
     "reinject_all": "summary, then the whole ledger re-injected without checking; no steering",
     "steer_reinject": "steered summary, then the whole ledger re-injected without checking",
-    "verify_only": "summary, then verify and repair; no steering",
-    "verify_repair": "steered summary, then verify and repair (the shipped configuration)",
+    "verify_only": "summary, then verify and repair; no steering (the default configuration)",
+    "verify_repair": "steered summary, then verify and repair (the default when the published run was made)",
 }
 STEERED = ("steer_only", "steer_reinject", "verify_repair")
 BLIND = ("reinject_all", "steer_reinject")
@@ -195,7 +195,8 @@ def _compact(arm: str, history: list, llm, snapshot: dict | None, budget: int, k
         strategy = unsteered(strategy)
     if arm in VERIFIED:
         guard = CompactionGuard(
-            llm, strategy, verify="judge", max_repair_chars=budget, ledger=Ledger.from_dict(snapshot)
+            llm, strategy, verify="judge", max_repair_chars=budget, ledger=Ledger.from_dict(snapshot),
+            steer=arm in STEERED,
         )
         result = guard.compact(history)
         if result.checked and not any(r.method == "judge" for r in result.checked):

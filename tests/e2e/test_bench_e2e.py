@@ -112,7 +112,7 @@ def respond(body):
         return Reply(json.dumps(empty))
     if "continuing a task" in system:
         return Reply(section(prompt, "conversation"))  # "acts" on whatever it still knows
-    if "must preserve" in system:  # a steered summary keeps the first item it was given
+    if "check for a few items" in system:  # a steered summary keeps the first item it was given
         return Reply(re.search(r"^- \(.*$", system, re.M).group(0))
     return Reply("Nothing of note happened.")  # other summaries and checkpoints lose everything
 
