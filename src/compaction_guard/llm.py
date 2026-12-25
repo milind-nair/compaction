@@ -117,18 +117,23 @@ class ClaudeCLI(LLM):
     def complete(self, system, prompt, *, schema=None, max_tokens=4000):
         if schema:
             system += "\n\nReply with one JSON object matching this schema and nothing else:\n" + json.dumps(schema)
-        command = [
-            self.executable, "-p",
-            "--model", self.model,
-            "--tools", "",
-            "--safe-mode",
-            "--no-session-persistence",
-            "--output-format", "json",
-            "--system-prompt", system,
-        ]
         env = dict(os.environ, **{INTERNAL_ENV: "1"})
         try:
             with tempfile.TemporaryDirectory() as cwd:
+                # The system prompt goes through a file: a multi-line argument does
+                # not survive the claude.cmd shim that npm installs on Windows.
+                prompt_file = os.path.join(cwd, "system-prompt.txt")
+                with open(prompt_file, "w", encoding="utf-8") as handle:
+                    handle.write(system)
+                command = [
+                    self.executable, "-p",
+                    "--model", self.model,
+                    "--tools", "",
+                    "--safe-mode",
+                    "--no-session-persistence",
+                    "--output-format", "json",
+                    "--system-prompt-file", prompt_file,
+                ]
                 done = subprocess.run(
                     command, input=prompt, capture_output=True, text=True, encoding="utf-8",
                     errors="replace", timeout=self.timeout, env=env, cwd=cwd,

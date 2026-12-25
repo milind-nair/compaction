@@ -1,0 +1,61 @@
+{
+  "description": "Verify what survived compaction and repair what did not",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "timeout": 120,
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "timeout": 100
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "timeout": 95
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

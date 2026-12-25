@@ -1,8 +1,8 @@
 """Check which ledger items survived compaction.
 
 Level 1, presence: lexical matching with no model call.
-Level 1b, judge: a small model gives a second opinion on items the lexical check
-could not find, so paraphrases are not repaired needlessly.
+Level 1b, judge: a small model decides for every item in one batched call, so that
+paraphrases are not repaired needlessly and word overlap is not mistaken for survival.
 Level 2, probe: a model answers questions using only the compacted context, and
 its answers are graded against the ledger.
 """
@@ -108,9 +108,7 @@ class PresenceVerifier:
                 if score > best:
                     best, detail = score, "the negation is missing"
                 continue
-            # All identifiers present makes a looser word match acceptable.
-            needed = self.threshold - (0.2 if anchors else 0.0)
-            if wanted and score >= needed:
+            if wanted and score >= self.threshold:
                 return CheckResult(item, True, score, self.method)
             best = max(best, score)
         return CheckResult(item, False, best, self.method, detail)
@@ -153,10 +151,11 @@ def _by_id(reply: dict, key: str) -> dict:
 
 
 class HybridVerifier:
-    """Lexical check first, then one batched judge call for whatever it could not find.
+    """One batched judge call over every item, with the lexical check as the fallback.
 
-    If the judge call fails the lexical verdict stands, so the worst case is an
-    unneeded repair, never a silent loss.
+    Word overlap alone accepts a sentence whose file name and a few words survived
+    while its actual claim did not, so the model's verdict wins in both directions.
+    If the call fails, or omits an item, the lexical verdict stands.
     """
 
     method = "judge"
@@ -167,18 +166,17 @@ class HybridVerifier:
 
     def check(self, items: list[Item], context: str) -> list[CheckResult]:
         results = self.presence.check(items, context)
-        doubtful = [r.item for r in results if not r.present]
-        if not doubtful or not context.strip():
+        if not items or not context.strip():
             return results
-        prompt = f"<context>\n{context}\n</context>\n\n<items>\n{_listing(doubtful)}\n</items>"
+        prompt = f"<context>\n{context}\n</context>\n\n<items>\n{_listing(items)}\n</items>"
         try:
             verdicts = _by_id(self.llm.complete_json(JUDGE_SYSTEM, prompt, JUDGE_SCHEMA), "results")
         except LLMError:
             return results
         for result in results:
             verdict = verdicts.get(result.item.id)
-            if not result.present and verdict:
-                result.present = verdict.get("present") is True
+            if verdict and isinstance(verdict.get("present"), bool):
+                result.present = verdict["present"]
                 result.method = self.method
                 result.detail = str(verdict.get("reason", ""))
         return results

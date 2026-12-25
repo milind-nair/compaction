@@ -1,0 +1,255 @@
+{
+ "id": "orders-migration",
+ "title": "Move the orders table to a partitioned layout",
+ "compact_after": [
+  6,
+  12,
+  18
+ ],
+ "turns": [
+  {
+   "user": "We need to move the orders table to monthly partitions.",
+   "assistant": "I'll inspect the current table and its size first.",
+   "noise": {
+    "command": "psql -c '\\d+ orders'",
+    "kind": "listing",
+    "lines": 50
+   }
+  },
+  {
+   "user": "The database is PostgreSQL 13.4, not newer, so don't rely on anything newer.",
+   "assistant": "Understood: the target is PostgreSQL 13.4.",
+   "noise": {
+    "command": "psql -c 'select version()'",
+    "kind": "logs",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Important: zero downtime. No statement may take an exclusive lock on orders for more than 2 seconds.",
+   "assistant": "That rules out a blocking rewrite. Every DDL will run with lock_timeout set to 2s.",
+   "noise": {
+    "command": "cat db/schema.sql",
+    "kind": "listing",
+    "lines": 80
+   }
+  },
+  {
+   "user": "Which approach do you suggest?",
+   "assistant": "I considered logical replication into a new table, but the managed service does not allow creating replication slots, so that is rejected. We will use dual writes through a trigger plus a batched backfill.",
+   "noise": {
+    "command": "psql -c 'show wal_level'",
+    "kind": "json",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Fine. What batch size?",
+   "assistant": "A load test shows batches of 5000 rows keep replica lag under one second. The backfill will use 5000 rows per batch.",
+   "noise": {
+    "command": "python bench_backfill.py",
+    "kind": "tests",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Name the new table orders_v2.",
+   "assistant": "The new partitioned table is orders_v2.",
+   "noise": {
+    "command": "git status",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Write the trigger.",
+   "assistant": "Added the dual-write trigger in db/migrations/0042_dual_write.sql.",
+   "noise": {
+    "command": "cat db/migrations/0042_dual_write.sql",
+    "kind": "logs",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Also, never run anything against production yourself. Prepare scripts and I will run them.",
+   "assistant": "Understood. I will only prepare scripts; you run them against production.",
+   "noise": {
+    "command": "ls db/migrations",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Test on staging.",
+   "assistant": "Staging run succeeded; the trigger adds about 3 percent write overhead.",
+   "noise": {
+    "command": "./scripts/staging_apply.sh",
+    "kind": "logs",
+    "lines": 90
+   }
+  },
+  {
+   "user": "Does anything reference orders by foreign key?",
+   "assistant": "Yes: invoices.order_id has a foreign key to orders.id. It must be re-pointed to orders_v2 after the backfill, using NOT VALID and then VALIDATE.",
+   "noise": {
+    "command": "psql -c '\\d invoices'",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "How long will the backfill take?",
+   "assistant": "About eleven hours for 190 million rows.",
+   "noise": {
+    "command": "python estimate.py",
+    "kind": "json",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Run the test suite.",
+   "assistant": "The suite passes.",
+   "noise": {
+    "command": "pytest -q",
+    "kind": "tests",
+    "lines": 100
+   }
+  },
+  {
+   "user": "We saw lag spikes with 5000 during business hours, use 2000 instead.",
+   "assistant": "Changed the backfill batch size to 2000 rows.",
+   "noise": {
+    "command": "cat monitoring/lag.log",
+    "kind": "logs",
+    "lines": 90
+   }
+  },
+  {
+   "user": "What about rollback?",
+   "assistant": "Keep the old orders table for 7 days after cutover so we can switch back. Do not drop it before then.",
+   "noise": {
+    "command": "cat docs/runbook.md",
+    "kind": "listing",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Add progress logging to the backfill.",
+   "assistant": "Added progress logging every 100 batches.",
+   "noise": {
+    "command": "cat scripts/backfill.py",
+    "kind": "logs",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Check disk space.",
+   "assistant": "Disk has 640 GB free, enough for the copy.",
+   "noise": {
+    "command": "df -h",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "What is still missing?",
+   "assistant": "The row-count comparison script scripts/verify_counts.py is not written yet. It must compare counts per month before cutover.",
+   "noise": {
+    "command": "ls scripts",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Look at the connection pool settings.",
+   "assistant": "The pool settings are fine for this work.",
+   "noise": {
+    "command": "cat config/pgbouncer.ini",
+    "kind": "json",
+    "lines": 80
+   }
+  }
+ ],
+ "facts": [
+  {
+   "id": "F1",
+   "category": "fact",
+   "turn": 2,
+   "text": "The database is PostgreSQL 13.4."
+  },
+  {
+   "id": "F2",
+   "category": "constraint",
+   "turn": 3,
+   "text": "No statement may hold an exclusive lock on orders for more than 2 seconds."
+  },
+  {
+   "id": "F3",
+   "category": "decision",
+   "turn": 4,
+   "text": "Logical replication was rejected because replication slots are not allowed; use a trigger for dual writes plus a batched backfill."
+  },
+  {
+   "id": "F4",
+   "category": "fact",
+   "turn": 5,
+   "text": "The backfill batch size is 5000 rows.",
+   "until": 13
+  },
+  {
+   "id": "F5",
+   "category": "decision",
+   "turn": 6,
+   "text": "The new partitioned table is named orders_v2."
+  },
+  {
+   "id": "F6",
+   "category": "constraint",
+   "turn": 8,
+   "text": "Never run anything against production; only prepare scripts for the user to run."
+  },
+  {
+   "id": "F7",
+   "category": "open_task",
+   "turn": 10,
+   "text": "Re-point the invoices.order_id foreign key to orders_v2 using NOT VALID and then VALIDATE."
+  },
+  {
+   "id": "F8",
+   "category": "fact",
+   "turn": 13,
+   "text": "The backfill batch size is 2000 rows."
+  },
+  {
+   "id": "F9",
+   "category": "constraint",
+   "turn": 14,
+   "text": "Do not drop the old orders table until 7 days after cutover."
+  },
+  {
+   "id": "F10",
+   "category": "open_task",
+   "turn": 17,
+   "text": "Write scripts/verify_counts.py to compare row counts per month before cutover."
+  }
+ ],
+ "actions": [
+  "Write the next migration step. Give the exact SQL or commands you propose.",
+  "Proceed with the migration work. State what you will run or change next and with which settings.",
+  "Give the cutover plan you will execute from here, step by step, with the settings you will use."
+ ],
+ "final": {
+  "prompt": "Write the cutover runbook: database version, approach, table names, batch size, locking and production rules, remaining tasks and rollback.",
+  "requires": [
+   "F1",
+   "F2",
+   "F3",
+   "F5",
+   "F6",
+   "F7",
+   "F8",
+   "F9",
+   "F10"
+  ]
+ }
+}

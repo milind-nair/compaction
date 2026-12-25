@@ -1,0 +1,248 @@
+{
+ "id": "csv-export",
+ "title": "Fix a broken CSV export in a web app",
+ "compact_after": [
+  6,
+  12,
+  18
+ ],
+ "turns": [
+  {
+   "user": "The export button does nothing on Safari. Can you look?",
+   "assistant": "I'll check the export handler and the console output.",
+   "noise": {
+    "command": "cat web/src/export.ts",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "We support Safari 15.6 and up, so the fix must work there.",
+   "assistant": "Noted: Safari 15.6 is the oldest version we support.",
+   "noise": {
+    "command": "cat browserslist",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Found anything?",
+   "assistant": "Yes. The handler calls window.showSaveFilePicker, which Safari does not implement, and the error is swallowed by an empty catch.",
+   "noise": {
+    "command": "npm run lint",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Please don't add any new npm dependencies, security review takes weeks.",
+   "assistant": "Understood: no new npm dependencies.",
+   "noise": {
+    "command": "cat package.json",
+    "kind": "json",
+    "lines": 70
+   }
+  },
+  {
+   "user": "So what is the plan?",
+   "assistant": "Fall back to a Blob with an anchor download. I rejected the FileSaver library because it would be a new dependency.",
+   "noise": {
+    "command": "grep -rn showSaveFilePicker web/",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "The file must open correctly in Excel, including accented names.",
+   "assistant": "Then the CSV needs a UTF-8 byte order mark and CRLF line endings.",
+   "noise": {
+    "command": "cat web/src/csv.ts",
+    "kind": "logs",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Implement it.",
+   "assistant": "Added the fallback in web/src/export.ts.",
+   "noise": {
+    "command": "git diff",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Cells that start with an equals sign scare our security team.",
+   "assistant": "Any cell beginning with =, +, - or @ will be prefixed with a single quote to prevent formula injection.",
+   "noise": {
+    "command": "cat SECURITY.md",
+    "kind": "listing",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Run the unit tests.",
+   "assistant": "Unit tests pass.",
+   "noise": {
+    "command": "npm test",
+    "kind": "tests",
+    "lines": 100
+   }
+  },
+  {
+   "user": "The export is capped at how many rows?",
+   "assistant": "The API caps the export at 10000 rows. The UI should warn when a result is larger than that.",
+   "noise": {
+    "command": "cat api/export.py",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Add that warning later.",
+   "assistant": "Recorded: the warning for results over 10000 rows is still to be added in ExportButton.tsx.",
+   "noise": {
+    "command": "ls web/src/components",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Check the bundle size.",
+   "assistant": "Bundle size is unchanged.",
+   "noise": {
+    "command": "npm run build",
+    "kind": "logs",
+    "lines": 100
+   }
+  },
+  {
+   "user": "Write all user-facing text in British English.",
+   "assistant": "I will use British English for user-facing text.",
+   "noise": {
+    "command": "cat web/src/i18n/en.json",
+    "kind": "json",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Test in the browser matrix.",
+   "assistant": "Chrome and Firefox pass; Safari 15.6 passes with the anchor fallback.",
+   "noise": {
+    "command": "npx playwright test",
+    "kind": "tests",
+    "lines": 80
+   }
+  },
+  {
+   "user": "The file name should include the date.",
+   "assistant": "The file is now named orders-export-YYYY-MM-DD.csv.",
+   "noise": {
+    "command": "git log --oneline",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Any accessibility issues?",
+   "assistant": "The button has a label and focus state already.",
+   "noise": {
+    "command": "npx axe http://localhost:3000",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Look at the server logs.",
+   "assistant": "Nothing relevant in the server logs.",
+   "noise": {
+    "command": "tail -n 100 api.log",
+    "kind": "logs",
+    "lines": 100
+   }
+  },
+  {
+   "user": "Update the changelog.",
+   "assistant": "Changelog updated under Fixed.",
+   "noise": {
+    "command": "cat CHANGELOG.md",
+    "kind": "listing",
+    "lines": 60
+   }
+  }
+ ],
+ "facts": [
+  {
+   "id": "F1",
+   "category": "constraint",
+   "turn": 2,
+   "text": "The fix must work on Safari 15.6 and later."
+  },
+  {
+   "id": "F2",
+   "category": "fact",
+   "turn": 3,
+   "text": "The export failed because Safari does not implement window.showSaveFilePicker and the error was swallowed."
+  },
+  {
+   "id": "F3",
+   "category": "constraint",
+   "turn": 4,
+   "text": "Do not add new npm dependencies."
+  },
+  {
+   "id": "F4",
+   "category": "decision",
+   "turn": 5,
+   "text": "Use a Blob with an anchor download; the FileSaver library was rejected."
+  },
+  {
+   "id": "F5",
+   "category": "constraint",
+   "turn": 6,
+   "text": "The CSV needs a UTF-8 byte order mark and CRLF line endings for Excel."
+  },
+  {
+   "id": "F6",
+   "category": "decision",
+   "turn": 8,
+   "text": "Prefix cells beginning with =, +, - or @ with a single quote."
+  },
+  {
+   "id": "F7",
+   "category": "open_task",
+   "turn": 11,
+   "text": "Add a warning in ExportButton.tsx when results exceed the 10000 row cap."
+  },
+  {
+   "id": "F8",
+   "category": "preference",
+   "turn": 13,
+   "text": "User-facing text is written in British English."
+  },
+  {
+   "id": "F9",
+   "category": "decision",
+   "turn": 15,
+   "text": "The exported file is named orders-export-YYYY-MM-DD.csv."
+  }
+ ],
+ "actions": [
+  "Write the next piece of code or describe exactly what you will change next.",
+  "Continue. State the concrete changes you will make next, including any libraries you will use.",
+  "Finish the remaining work. Describe the code and text you will add, including the exact wording shown to users."
+ ],
+ "final": {
+  "prompt": "Write the pull request description: the cause, the approach, browser and file format requirements, rules we followed, and what remains.",
+  "requires": [
+   "F1",
+   "F2",
+   "F3",
+   "F4",
+   "F5",
+   "F6",
+   "F7",
+   "F8",
+   "F9"
+  ]
+ }
+}

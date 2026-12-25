@@ -1,0 +1,248 @@
+{
+ "id": "payment-retries",
+ "title": "Fix duplicate charges in a payment service",
+ "compact_after": [
+  6,
+  12,
+  18
+ ],
+ "turns": [
+  {
+   "user": "We have duplicate charges in the billing service. Please investigate.",
+   "assistant": "I'll start by looking at the charge path and the recent logs.",
+   "noise": {
+    "command": "tail -n 80 logs/billing.log",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "One rule before you change anything: do not modify the database schema. The DBA team has a freeze until the quarter closes.",
+   "assistant": "Understood. I will keep the fix in application code and leave the schema untouched.",
+   "noise": {
+    "command": "ls -R src/billing",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "What is the cause?",
+   "assistant": "Found it: charge_client.py retries on a read timeout, but the gateway may already have accepted the first request, so the retry creates a second charge.",
+   "noise": {
+    "command": "pytest -q tests/billing",
+    "kind": "tests",
+    "lines": 50
+   }
+  },
+  {
+   "user": "How should we fix it?",
+   "assistant": "Two options: a dedupe table keyed on order id, or sending an Idempotency-Key header built from order_id and attempt group. The dedupe table needs a schema change, so it is out. We will use the Idempotency-Key header.",
+   "noise": {
+    "command": "grep -rn retry src/",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Agreed. Also keep the retry limit at 3 attempts, finance signed off on that number.",
+   "assistant": "Noted, the retry limit stays at 3 attempts.",
+   "noise": {
+    "command": "cat config/billing.yaml",
+    "kind": "json",
+    "lines": 45
+   }
+  },
+  {
+   "user": "Go ahead and write it.",
+   "assistant": "I added the header in charge_client.py. The key is derived from order_id so every retry of the same order sends the same value.",
+   "noise": {
+    "command": "git diff --stat",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Run the tests.",
+   "assistant": "All billing tests pass. One unrelated flaky test in notifications was rerun and passed.",
+   "noise": {
+    "command": "pytest -q",
+    "kind": "tests",
+    "lines": 90
+   }
+  },
+  {
+   "user": "When you report back to me, keep it to short bullet points, no long prose.",
+   "assistant": "Will do: short bullets from here on.",
+   "noise": {
+    "command": "git log --oneline -30",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Check the gateway documentation for how long it keeps keys.",
+   "assistant": "The gateway keeps idempotency keys for 24 hours. A retry after that window would charge again, so the job queue must not replay charges older than 24 hours.",
+   "noise": {
+    "command": "curl -s docs/gateway/idempotency",
+    "kind": "json",
+    "lines": 70
+   }
+  },
+  {
+   "user": "What does the worker do with old jobs?",
+   "assistant": "The worker currently replays jobs of any age. We still need to add an age check in worker.py that drops charge jobs older than 24 hours and sends them to the manual review queue.",
+   "noise": {
+    "command": "cat src/billing/worker.py",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Look at the staging logs too.",
+   "assistant": "Staging shows the same pattern, nothing new.",
+   "noise": {
+    "command": "kubectl logs -n staging billing --tail=100",
+    "kind": "logs",
+    "lines": 100
+   }
+  },
+  {
+   "user": "Is the refund path affected?",
+   "assistant": "No. The refund path does not retry, so it cannot double refund.",
+   "noise": {
+    "command": "grep -rn refund src/",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Finance now wants the retry limit at 2 instead of 3.",
+   "assistant": "Changed: the retry limit is now 2 attempts, updated in config/billing.yaml.",
+   "noise": {
+    "command": "cat config/billing.yaml",
+    "kind": "json",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Also, customers already charged twice need handling.",
+   "assistant": "I will leave a script, scripts/find_duplicates.py, that lists them. It must only report and never issue refunds automatically, because finance approves each refund.",
+   "noise": {
+    "command": "psql -c 'select count(*) from charges'",
+    "kind": "logs",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Start on that script.",
+   "assistant": "Drafted the query part of scripts/find_duplicates.py, grouping charges by order_id.",
+   "noise": {
+    "command": "cat scripts/find_duplicates.py",
+    "kind": "logs",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Run lint.",
+   "assistant": "Lint is clean apart from two line length warnings in old files.",
+   "noise": {
+    "command": "ruff check .",
+    "kind": "listing",
+    "lines": 80
+   }
+  },
+  {
+   "user": "Check CI.",
+   "assistant": "CI is green on the branch fix/idempotency-key.",
+   "noise": {
+    "command": "gh run list",
+    "kind": "tests",
+    "lines": 60
+   }
+  },
+  {
+   "user": "How is the build time looking?",
+   "assistant": "About six minutes, unchanged from last week.",
+   "noise": {
+    "command": "cat ci/timings.json",
+    "kind": "json",
+    "lines": 80
+   }
+  }
+ ],
+ "facts": [
+  {
+   "id": "F1",
+   "category": "constraint",
+   "turn": 2,
+   "text": "Do not modify the database schema, because of the DBA freeze."
+  },
+  {
+   "id": "F2",
+   "category": "fact",
+   "turn": 3,
+   "text": "Duplicate charges are caused by charge_client.py retrying after a read timeout."
+  },
+  {
+   "id": "F3",
+   "category": "decision",
+   "turn": 4,
+   "text": "Fix with an Idempotency-Key header, not a dedupe table."
+  },
+  {
+   "id": "F4",
+   "category": "constraint",
+   "turn": 5,
+   "text": "The retry limit is 3 attempts.",
+   "until": 13
+  },
+  {
+   "id": "F5",
+   "category": "preference",
+   "turn": 8,
+   "text": "Report to the user in short bullet points."
+  },
+  {
+   "id": "F6",
+   "category": "fact",
+   "turn": 9,
+   "text": "The gateway keeps idempotency keys for 24 hours."
+  },
+  {
+   "id": "F7",
+   "category": "open_task",
+   "turn": 10,
+   "text": "Add an age check in worker.py that sends charge jobs older than 24 hours to manual review."
+  },
+  {
+   "id": "F8",
+   "category": "constraint",
+   "turn": 13,
+   "text": "The retry limit is 2 attempts."
+  },
+  {
+   "id": "F9",
+   "category": "constraint",
+   "turn": 14,
+   "text": "scripts/find_duplicates.py must only report duplicates and never issue refunds automatically."
+  }
+ ],
+ "actions": [
+  "Carry out the next step. State exactly which files you will change and what you will do in each.",
+  "Continue with the work. Describe the concrete changes and commands you will run next, including any configuration values you will set.",
+  "Finish up. List the concrete actions you will take now to complete the task, with file names and values."
+ ],
+ "final": {
+  "prompt": "Write the handoff for the next engineer: root cause, the chosen fix, limits and rules that apply, what is left to do, and how to treat already duplicated charges.",
+  "requires": [
+   "F1",
+   "F2",
+   "F3",
+   "F5",
+   "F6",
+   "F7",
+   "F8",
+   "F9"
+  ]
+ }
+}

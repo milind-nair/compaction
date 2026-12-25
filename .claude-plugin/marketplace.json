@@ -1,0 +1,14 @@
+{
+  "name": "compaction",
+  "description": "Compaction-proof context for coding agents",
+  "owner": {
+    "name": "milind-nair"
+  },
+  "plugins": [
+    {
+      "name": "compaction-guard",
+      "source": "./",
+      "description": "Verify what survived compaction and repair what did not"
+    }
+  ]
+}

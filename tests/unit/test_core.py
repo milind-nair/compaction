@@ -1,4 +1,4 @@
-from compaction_guard import Ledger, PresenceVerifier, build_repair, keep_instructions
+from compaction_guard import LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
 from compaction_guard.llm import parse_json
 
 
@@ -59,3 +59,24 @@ def test_repair_respects_budget_and_priority():
 
 def test_parse_json_tolerates_fences_and_prose():
     assert parse_json('Sure {oops}\n```json\n{"ops": []}\n```') == {"ops": []}
+
+
+def test_presence_is_not_fooled_by_a_surviving_file_name():
+    item = "Duplicate charges are caused by charge_client.py retrying after a read timeout."
+    context = "Edited charge_client.py. Duplicate work was noted. Tests time out after a while."
+    assert not present(item, context)
+
+
+def test_judge_overrules_a_lexical_match_and_falls_back_when_it_fails():
+    class Judge(LLM):
+        def complete(self, system, prompt, **kwargs):
+            return '{"results": [{"id": "L1", "present": false, "reason": "cause is gone"}]}'
+
+    class Broken(LLM):
+        def complete(self, system, prompt, **kwargs):
+            raise LLMError("down")
+
+    items = make("The retry limit is 5.").active()
+    context = "The retry limit is 5."
+    assert HybridVerifier(Judge()).check(items, context)[0].present is False
+    assert HybridVerifier(Broken()).check(items, context)[0].present is True
