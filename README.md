@@ -124,3 +124,7 @@ The end-to-end tests run the real `anthropic` SDK and the real `claude` CLI agai
 mock of the Messages API ([`tests/e2e/mock_api.py`](tests/e2e/mock_api.py)), so they need no
 credentials and cost nothing. The Claude Code tests are skipped when `claude` is not
 installed. They test the wiring, not the quality of a model's extraction or judging.
+
+## License
+
+[MIT](LICENSE)

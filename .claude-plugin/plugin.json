@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Keeps a ledger of what matters, checks each compaction against it, and puts back what was lost.",
   "repository": "https://github.com/milind-nair/compaction",
+  "license": "MIT",
   "userConfig": {
     "verifier": {
       "type": "string",

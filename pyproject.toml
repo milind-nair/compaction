@@ -7,6 +7,8 @@ name = "compaction-guard"
 version = "0.1.0"
 description = "Verify what survived context compaction, and repair what did not."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = []
 
