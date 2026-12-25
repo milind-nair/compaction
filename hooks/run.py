@@ -13,7 +13,16 @@ try:
 
     main(sys.argv[1:])
 except Exception:  # a failing hook must not disturb the session, or run twice
+    # The hook command discards stderr, so an import error goes to the plugin's log.
     import traceback
 
-    traceback.print_exc()
+    try:
+        folder = os.environ.get("COMPACTION_GUARD_DATA") or os.environ.get("CLAUDE_PLUGIN_DATA")
+        folder = folder or os.path.join(os.path.expanduser("~"), ".compaction-guard")
+        if not os.path.isdir(folder):
+            os.makedirs(folder)
+        with open(os.path.join(folder, "errors.log"), "a") as log:
+            log.write(traceback.format_exc() + "\n")
+    except Exception:
+        traceback.print_exc()
 sys.exit(0)

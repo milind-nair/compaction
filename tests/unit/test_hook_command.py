@@ -58,7 +58,7 @@ def environment(root, data, **extra):
     env = {
         name: value
         for name, value in os.environ.items()
-        if not name.upper().startswith(("COMPACTION_GUARD_", "CLAUDE_PLUGIN_"))
+        if not name.upper().startswith(("COMPACTION_GUARD_", "CLAUDE_PLUGIN_", "CLAUDE_CODE_SESSION_ID"))
     }
     env["CLAUDE_PLUGIN_ROOT"] = str(root)
     if data is not None:
@@ -158,6 +158,38 @@ def test_which_data_directory_the_shortcut_reads(shell, plugin, tmp_path):
     marker.unlink()
     run_hook(shell, "UserPromptSubmit", root, environment(root, None, **fakes))
     assert started(marker) == ["python3"]
+
+
+@pytest.mark.parametrize("shell", POSIX_SHELLS)
+def test_a_plain_session_id_narrows_the_shortcut_to_that_session(shell, plugin, tmp_path):
+    root, data = plugin
+    fakes, marker = fake_pythons(tmp_path)
+    Session("other", data).set_pending("x")
+
+    def starts(session_id):
+        marker.unlink(missing_ok=True)
+        env = environment(root, data, CLAUDE_CODE_SESSION_ID=session_id, **fakes)
+        run_hook(shell, "UserPromptSubmit", root, env)
+        return bool(started(marker))
+
+    assert not starts("s1")
+    assert starts("other")
+    # Anything but a plain id falls back to looking at every session.
+    for odd in ("", "a b", "../x", "*"):
+        assert starts(odd), odd
+
+
+@pytest.mark.parametrize("shell", POSIX_SHELLS)
+def test_interpreter_probes_print_nothing_to_stderr(shell, plugin, tmp_path):
+    root, data = plugin
+    stub = 'echo "Python was not found" >&2; exit 49'
+    fakes, _ = fake_pythons(tmp_path, python3=stub, python=stub, py=stub)
+    command = CONFIG["Stop"][0]["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", root.as_posix())
+    done = subprocess.run(
+        [find_shell(shell), "-c", command], input=b"{}", capture_output=True,
+        env=environment(root, data, **fakes), timeout=60,
+    )
+    assert done.returncode == 0 and done.stderr == b""
 
 
 @pytest.mark.parametrize("command_of", ["Stop", "PreCompact", "PostCompact"])

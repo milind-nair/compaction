@@ -79,6 +79,8 @@ class Model:
         if self.tool_after_compaction and self.calls["summary"]:
             self.tool_after_compaction = False  # the turn goes on with one more tool call
             return Reply(tool_name="Read", tool_input={"file_path": self.tool_file})
+        if "RECITE" in user:
+            return Reply(RULE)
         tokens = 150_000 if self.big_marker and self.big_marker in user else 10
         if "USE-TOOL" in user and "tool_result" not in user:
             return Reply(tool_name="Read", tool_input={"file_path": self.tool_file}, input_tokens=tokens)
@@ -296,6 +298,27 @@ def test_manual_compact_is_verified_and_repaired(tmp_path):
         capture_output=True, text=True, encoding="utf-8",
     ).stdout
     assert "1/2 items survived, 1 repaired" in status and RULE in status
+
+
+def test_a_rule_still_in_the_kept_messages_is_not_injected(tmp_path):
+    """Claude Code keeps the latest messages word for word and names them after PostCompact."""
+    model = Model()
+    with MockAPI(model) as api:
+        claude = Claude(tmp_path, api.url)
+        try:
+            claude.say(FACT)
+            claude.say("RECITE the project rule.")  # the reply is the latest message
+            claude.wait_for_stop(2)
+            claude.say("/compact")
+            claude.say("Please carry on.")
+        finally:
+            claude.close()
+
+    assert claude.errors() == ""
+    report = json.loads(claude.state_file("reports.json").read_text(encoding="utf-8"))[-1]
+    assert [m["text"] for m in report["missing"]] == [RULE]  # the summary alone lacks it
+    assert report["kept"] == [RULE] and report["delivered"] == "kept messages"
+    assert repair_blocks(model.calls["main"][-1]) == []
 
 
 @pytest.mark.parametrize(

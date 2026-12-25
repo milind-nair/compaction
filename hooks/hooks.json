@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" || python \"$r\" || py -3 \"$r\"; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" 2>/dev/null || python \"$r\" 2>/dev/null || py -3 \"$r\" 2>/dev/null; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
             "timeout": 120,
             "async": true
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" || python \"$r\" || py -3 \"$r\"; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" 2>/dev/null || python \"$r\" 2>/dev/null || py -3 \"$r\" 2>/dev/null; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
             "timeout": 100
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" || python \"$r\" || py -3 \"$r\"; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "command": "eval 'r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" 2>/dev/null || python \"$r\" 2>/dev/null || py -3 \"$r\" 2>/dev/null; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
             "timeout": 95
           }
         ]
@@ -40,7 +40,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eval 'd=$COMPACTION_GUARD_DATA; [ \"$d\" ] || d=$CLAUDE_PLUGIN_DATA; if [ \"$d\" ]; then set -- \"$d\"/sessions/*/pending-*.txt; [ -f \"$1\" ] || exit 0; fi; r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" || python \"$r\" || py -3 \"$r\"; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "command": "eval 'd=$COMPACTION_GUARD_DATA; [ \"$d\" ] || d=$CLAUDE_PLUGIN_DATA; if [ \"$d\" ]; then s=$CLAUDE_CODE_SESSION_ID; case $s in \"\"|*[!A-Za-z0-9_-]*) s=*;; esac; set -- \"$d\"/sessions/$s/pending-*.txt; [ -f \"$1\" ] || exit 0; fi; r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" 2>/dev/null || python \"$r\" 2>/dev/null || py -3 \"$r\" 2>/dev/null; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
             "timeout": 15
           }
         ]
@@ -51,7 +51,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "eval 'd=$COMPACTION_GUARD_DATA; [ \"$d\" ] || d=$CLAUDE_PLUGIN_DATA; if [ \"$d\" ]; then set -- \"$d\"/sessions/*/pending-*.txt; [ -f \"$1\" ] || exit 0; fi; r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" || python \"$r\" || py -3 \"$r\"; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
+            "command": "eval 'd=$COMPACTION_GUARD_DATA; [ \"$d\" ] || d=$CLAUDE_PLUGIN_DATA; if [ \"$d\" ]; then s=$CLAUDE_CODE_SESSION_ID; case $s in \"\"|*[!A-Za-z0-9_-]*) s=*;; esac; set -- \"$d\"/sessions/$s/pending-*.txt; [ -f \"$1\" ] || exit 0; fi; r=\"$CLAUDE_PLUGIN_ROOT/hooks/run.py\"; python3 \"$r\" 2>/dev/null || python \"$r\" 2>/dev/null || py -3 \"$r\" 2>/dev/null; exit 0'; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; python \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/run.py\"; exit 0",
             "timeout": 15
           }
         ]

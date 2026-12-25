@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -10,7 +12,7 @@ from compaction_guard.claude_code.memory import loaded_memory
 from compaction_guard.claude_code.state import Session, file_lock
 from compaction_guard.claude_code.status import main as status_main, render
 from compaction_guard.claude_code.transcript import chunks, read_new
-from compaction_guard.llm import LLM, LLMError
+from compaction_guard.llm import LLM, BadReply, LLMError
 
 
 class FakeLLM(LLM):
@@ -20,10 +22,11 @@ class FakeLLM(LLM):
         super().__init__()
         self.prompts = []
         self.fail = False
+        self.error = LLMError
 
     def complete(self, system, prompt, *, schema=None, max_tokens=4000):
         if self.fail:
-            raise LLMError("boom")
+            raise self.error("boom")
         self.prompts.append(prompt)
         return json.dumps({"ops": [{"op": "add", "category": "fact", "text": f"Fact {len(self.prompts)}."}]})
 
@@ -116,7 +119,7 @@ def test_failed_extraction_is_retried_then_skipped(llm, tmp_path):
     llm.fail = False
     hooks.handle(event("Stop", path))
     assert "important" in llm.prompts[0]
-    llm.fail = True
+    llm.fail, llm.error = True, BadReply
     write(path, entry("user", "poison"))
     for _ in range(hooks.MAX_FAILURES):
         hooks.handle(event("Stop", path))
@@ -149,7 +152,7 @@ def test_subagents_and_unknown_events_are_ignored(llm):
     assert Session("s1").pending_path.exists()
 
 
-def test_lock_excludes_and_recovers_from_a_stale_holder(tmp_path):
+def test_lock_excludes_and_recovers_from_a_stale_holder(llm, tmp_path):
     path = tmp_path / "x.lock"
     with file_lock(path, wait=0) as first:
         with file_lock(path, wait=0.2) as second:
@@ -242,9 +245,8 @@ def test_notice_and_repair_are_one_json_object(llm):
     assert list(session.dir.glob("pending-*")) == []
 
 
-def test_make_llm_bounds_a_backend_without_a_timeout(llm):
-    llm.timeout = None
-    assert 5.0 <= hooks.make_llm(time.monotonic() + 30).timeout <= 30
+def test_make_llm_hands_the_backend_the_deadline(llm):
+    assert hooks.make_llm(123.0).deadline == 123.0
 
 
 def test_judge_fallback_is_reported(llm, monkeypatch):
@@ -306,3 +308,184 @@ def test_loaded_memory(llm, tmp_path, monkeypatch):
     assert loaded_memory(str(project)).count("dot") == 1
     (project / "CLAUDE.md").write_text("x" * 70_000, encoding="utf-8")
     assert len(loaded_memory(str(project))) == 60_000
+
+
+def notices(session):
+    return session.notice_path.read_text(encoding="utf-8") if session.notice_path.exists() else ""
+
+
+def seed(*texts):
+    session = Session("s1")
+    ledger = session.ledger()
+    for text in texts:
+        ledger.add("decision", text)
+    ledger.save(session.ledger_path)
+    return session
+
+
+def test_transient_failures_never_give_up_on_text(llm, tmp_path):
+    path = tmp_path / "t.jsonl"
+    write(path, entry("user", "important"))
+    session = Session("s1")
+    llm.fail = True
+    for attempt in range(1, 8):
+        hooks.handle(event("Stop", path))
+        assert session.notice_path.exists() == (attempt == hooks.MAX_FAILURES)
+        session.take_notice()
+    state = session.state()
+    assert state["offset"] == 0 and not state.get("skipped_chars")
+    llm.fail = False
+    hooks.handle(event("Stop", path))
+    assert "important" in llm.prompts[0]
+
+
+def test_skipped_text_is_counted_for_good(llm, tmp_path, monkeypatch):
+    path = tmp_path / "t.jsonl"
+    session = Session("s1")
+    write(path, entry("user", "poison"))
+    llm.fail, llm.error = True, BadReply
+    for _ in range(hooks.MAX_FAILURES):
+        hooks.handle(event("Stop", path))
+    skipped = session.state()["skipped_chars"]
+    assert skipped == len("user: poison") and f"skipped {skipped} characters" in notices(session)
+    llm.fail = False
+    write(path, entry("user", "fine"))
+    hooks.handle(event("Stop", path))
+    assert session.state()["skipped_chars"] == skipped and "skipped" in notices(session)
+    assert f"Skipped: {skipped} characters" in render(session)
+
+    # The backlog limit counts too, once, and only when the cursor has moved past it.
+    monkeypatch.setattr(hooks, "MAX_BACKLOG_CHARS", 100)
+    write(path, entry("user", "a" * 80), entry("user", "b" * 80))
+    llm.fail, llm.error = True, LLMError
+    hooks.handle(event("Stop", path))
+    assert session.state()["skipped_chars"] == skipped
+    llm.fail = False
+    hooks.handle(event("Stop", path))
+    assert session.state()["skipped_chars"] == skipped + len("user: ") + 80
+
+
+def test_a_late_stop_does_not_feed_an_old_reply_back(llm, tmp_path):
+    path = tmp_path / "t.jsonl"
+    write(path, entry("assistant", "Use Postgres."), entry("assistant", "Use MySQL."))
+    hooks.handle(event("Stop", path, last_assistant_message="Use MySQL."))
+    hooks.handle(event("Stop", path, last_assistant_message="Use Postgres."))
+    assert len(llm.prompts) == 1
+
+
+def test_a_missing_transcript_is_not_processed(llm, tmp_path):
+    session = Session("s1")
+    hooks.handle(event("Stop", tmp_path / "gone.jsonl", last_assistant_message="Use MySQL."))
+    state = session.state()
+    assert "Use MySQL." in llm.prompts[0]
+    assert state["unprocessed"] == 1 and "missing" in state["last_error"]["message"]
+
+
+def test_items_recorded_after_a_check_made_while_behind_are_repaired(llm, tmp_path, monkeypatch):
+    monkeypatch.setenv("COMPACTION_GUARD_VERIFIER", "presence")
+    path = tmp_path / "t.jsonl"
+    write(path, entry("user", "important"))
+    session = seed("Old rule stays.")
+    llm.fail = True
+    hooks.handle(event("PreCompact", path))
+    hooks.handle(event("PostCompact", path, compact_summary="Nothing."))
+    report = session.reports()[-1]
+    assert report["behind"] and "has not caught up" in render(session)
+    llm.fail = False
+    hooks.handle(event("Stop", path))
+    assert session.behind_size() is None
+    out = json.loads(hooks.handle(event("UserPromptSubmit", path)))
+    text = out["hookSpecificOutput"]["additionalContext"]
+    assert "Old rule stays." in text and "Fact 1." in text  # still pending, plus the late one
+    assert session.reports()[-1]["delivered"] == "UserPromptSubmit"
+
+
+def test_a_locked_out_pre_compact_is_behind_even_with_an_empty_ledger(llm, tmp_path, monkeypatch):
+    path = tmp_path / "t.jsonl"
+    write(path, entry("user", "important"))
+    session = Session("s1")
+    with session.lock(wait=0):
+        monkeypatch.setitem(hooks.HANDLERS, "PreCompact", (hooks.on_pre_compact, 20))
+        hooks.handle(event("PreCompact", path))
+    hooks.handle(event("PostCompact", path, compact_summary="Nothing."))
+    assert session.reports()[-1]["behind"]
+    assert "could not get the lock" in (tmp_path / "data" / "errors.log").read_text(encoding="utf-8")
+    hooks.handle(event("Stop", path))
+    assert "Fact 1." in session.take_pending()[1]
+
+
+def test_steering_can_be_switched_off(llm, monkeypatch):
+    seed("Keep me.")
+    assert "Keep me." in hooks.handle(event("PreCompact"))
+    monkeypatch.setenv("COMPACTION_GUARD_STEER", "off")
+    assert hooks.handle(event("PreCompact")) == ""
+
+
+def test_a_claimed_repair_is_delivered_even_if_the_report_cannot_be_written(llm, monkeypatch):
+    session = Session("s1")
+    session.add_report({"id": "new", "delivered": None})
+    session.set_pending("repair", "old")
+    hooks.handle(event("UserPromptSubmit"))
+    assert session.reports()[-1]["delivered"] is None  # not this report's repair
+    session.set_pending("repair", "new")
+
+    def locked(*args):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(Session, "save_reports", locked)
+    out = json.loads(hooks.handle(event("UserPromptSubmit")))
+    assert out["hookSpecificOutput"]["additionalContext"] == "repair"
+
+
+def test_old_files_of_other_sessions_are_dropped(llm):
+    old, recent = Session("old"), Session("recent")
+    for session in (old, recent):
+        session.set_pending("x")
+    os.utime(old.pending_path, (1, 1))
+    Session("s1").set_notice("n")
+    hooks.handle(event("UserPromptSubmit"))
+    assert not old.pending_path.exists() and recent.pending_path.exists()
+
+
+def test_lock_is_released_only_by_its_owner_and_taken_from_the_dead(llm, tmp_path):
+    path = tmp_path / "x.lock"
+    with file_lock(path, wait=0):
+        path.write_text(f"{os.getpid()} someone-else")
+    assert path.exists()
+    with file_lock(path, wait=0) as held:
+        assert not held  # its process is alive
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    path.write_text(f"{done.pid} dead")
+    with file_lock(path, wait=0) as held:
+        assert held
+
+
+def test_an_empty_ledger_clears_an_older_repair_but_an_empty_summary_does_not(llm):
+    session = Session("s1")
+    session.set_pending("repair")
+    hooks.handle(event("PostCompact", compact_summary="x"))
+    assert not session.pending_path.exists()
+    seed("A rule.")
+    session.set_pending("repair")
+    hooks.handle(event("PostCompact", compact_summary=""))
+    assert session.pending_path.exists()
+
+
+def test_items_still_in_the_kept_messages_are_not_repaired(llm, tmp_path, monkeypatch):
+    monkeypatch.setenv("COMPACTION_GUARD_VERIFIER", "presence")
+    path = tmp_path / "t.jsonl"
+
+    def boundary(*uuids):
+        meta = {"preservedMessages": {"uuids": list(uuids)}}
+        return json.dumps({"type": "system", "subtype": "compact_boundary", "compactMetadata": meta}) + "\n"
+
+    write(path, entry("user", "Never delete the audit log.", uuid="a"), boundary())  # an earlier one
+    session = seed("Never delete the audit log.", "The API port is 8443.")
+    hooks.handle(event("PostCompact", path, compact_summary="Other."))
+    write(path, boundary("a"))  # written after the hook, as Claude Code does
+    out = json.loads(hooks.handle(event("UserPromptSubmit", path)))["hookSpecificOutput"]
+    assert "8443" in out["additionalContext"] and "audit" not in out["additionalContext"]
+    assert session.reports()[-1]["kept"] == ["Never delete the audit log."]
+    assert "1 of these were still in the messages kept" in render(session)
+

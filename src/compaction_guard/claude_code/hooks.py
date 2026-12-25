@@ -14,20 +14,22 @@ import os
 import sys
 import time
 import traceback
+import uuid
 
 from ..extractor import Extractor
-from ..ledger import write_json
-from ..llm import INTERNAL_ENV, LLM, LLMError, default_llm
+from ..ledger import Item
+from ..llm import INTERNAL_ENV, LLM, BadReply, LLMError, default_llm
 from ..repairer import build_repair, keep_instructions
 from ..verifier import HybridVerifier, PresenceVerifier
 from . import status as status_module
 from .memory import loaded_memory
 from .state import Session, log
-from .transcript import chunks, read_new
+from .transcript import chunks, contains, preserved_text, read_new
 
 CHUNK_CHARS = 24_000
 MAX_BACKLOG_CHARS = 200_000  # oldest text is skipped when the plugin joins a long session
 MAX_FAILURES = 3
+STALE_PENDING = 7 * 86400  # seconds before another session's undelivered file is dropped
 
 
 def option(name: str, default: str) -> str:
@@ -48,10 +50,16 @@ def number(name: str, default: int) -> int:
 
 def make_llm(deadline: float) -> LLM:
     llm = default_llm(option("MODEL", "") or None)
-    if hasattr(llm, "timeout"):
-        left = deadline - time.monotonic()
-        llm.timeout = max(5.0, left if llm.timeout is None else min(llm.timeout, left))
+    llm.deadline = deadline
     return llm
+
+
+def repair_budget() -> int:
+    return min(number("MAX_REPAIR_CHARS", 4000), 9500)
+
+
+def project_dir(data: dict) -> str:
+    return os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ""
 
 
 def timestamp() -> str:
@@ -72,38 +80,71 @@ def warn(session: Session, state: dict, reason: str) -> None:
         state["warned"] = True
 
 
+def record_skip(session: Session, state: dict, chars: int, reason: str) -> None:
+    """Text that will never be read: count it for good, and say so."""
+    state["skipped_chars"] = state.get("skipped_chars", 0) + chars
+    log(f"skipped {chars} characters of the conversation: {reason}")
+    if not state.get("warned_skip"):  # once per outage
+        state["warned_skip"] = (
+            f"compaction-guard skipped {state['skipped_chars']} characters of this session's conversation "
+            f"({reason.rstrip('.')}). What was said only there is not tracked. "
+            "Run /compaction-guard:status for details."
+        )
+        session.set_notice(state["warned_skip"])
+
+
+def note_error(state: dict, reason: str) -> None:
+    state["last_error"] = {"time": timestamp(), "message": reason}
+
+
+def recovered(session: Session, state: dict) -> None:
+    state.pop("last_error", None)
+    state.pop("transient", None)
+    skip_notice = state.pop("warned_skip", "")
+    if state.pop("warned", None):  # "not recording" is over; skipped text stays skipped
+        session.set_notice(skip_notice)
+
+
 def catch_up(session: Session, state: dict, transcript_path: str, deadline: float,
              last_message: str = "") -> bool:
     """Feed unread transcript text to the extractor. Call with the session lock held.
 
     The cursor advances chunk by chunk, so a timeout or model error resumes
     where it left off next time. Returns False when text is left to be retried.
+    Only a BadReply can make us give up on text: other errors may pass.
     """
-    if not transcript_path or not os.path.exists(transcript_path):
-        return True
-    offset = state.get("offset", 0) if state.get("transcript") == transcript_path else 0
-    rows = read_new(transcript_path, offset)
-    total = sum(len(text) for text, _ in rows)
-    skip = 0
-    while total > MAX_BACKLOG_CHARS and skip < len(rows) - 1:
-        total -= len(rows[skip][0])
-        skip += 1
-    if skip:
-        log(f"skipped {skip} old transcript entries (backlog over {MAX_BACKLOG_CHARS} chars)")
-        rows = rows[skip:]
-    batches = chunks(rows, CHUNK_CHARS)
-    # The transcript can lag behind the reply that just finished.
     last_message = (last_message or "").strip()
-    if last_message and not any(last_message[:200] in text for text, _ in batches):
-        extra = f"assistant: {last_message}"
-        text, end = batches.pop() if batches else ("", offset)
-        if text and len(text) + len(extra) > CHUNK_CHARS:  # one more model call only if it must
-            batches.append((text, end))
-            text = ""
-        batches.append((f"{text}\n\n{extra}".strip(), end))
+    missing = not transcript_path or not os.path.exists(transcript_path)
+    skipped, why_skipped = 0, ""
+    if missing:  # no cursor to move; the reply Claude Code handed us is all there is
+        batches = [(f"assistant: {last_message}", None)] if last_message else []
+    else:
+        offset = state.get("offset", 0) if state.get("transcript") == transcript_path else 0
+        rows = read_new(transcript_path, offset)
+        total = sum(len(text) for text, _ in rows)
+        skip = 0
+        while total > MAX_BACKLOG_CHARS and skip < len(rows) - 1:
+            total -= len(rows[skip][0])
+            skip += 1
+        if skip:
+            skipped = sum(len(text) for text, _ in rows[:skip])
+            why_skipped = f"the unread backlog was over {MAX_BACKLOG_CHARS} characters"
+            rows = rows[skip:]
+        batches = chunks(rows, CHUNK_CHARS)
+        # The transcript can lag behind the reply that just finished. A hook that
+        # runs late must not feed an old reply back in as if it were new.
+        needle = last_message[:200]
+        if last_message and not any(needle in text for text, _ in batches) \
+                and not contains(transcript_path, needle):
+            extra = f"assistant: {last_message}"
+            text, end = batches.pop() if batches else ("", offset)
+            if text and len(text) + len(extra) > CHUNK_CHARS:  # one more model call only if it must
+                batches.append((text, end))
+                text = ""
+            batches.append((f"{text}\n\n{extra}".strip(), end))
+        # Saved together: a new path with the old file's offset would skip its start.
+        state["transcript"], state["offset"] = transcript_path, offset
 
-    # Saved together: a new path with the old file's offset would skip its start.
-    state["transcript"], state["offset"] = transcript_path, offset
     for text, end in batches:
         if text.strip():
             if time.monotonic() >= deadline - 5:
@@ -114,7 +155,7 @@ def catch_up(session: Session, state: dict, transcript_path: str, deadline: floa
             except LLMError as error:  # nothing was tried: keep the text, count no failure
                 reason = one_line(error)
                 log(f"no model backend: {reason}")
-                state["last_error"] = {"time": timestamp(), "message": reason}
+                note_error(state, reason)
                 warn(session, state, reason)
                 session.save_state(state)
                 return False
@@ -123,27 +164,75 @@ def catch_up(session: Session, state: dict, transcript_path: str, deadline: floa
                 Extractor(llm, max_chars=max(CHUNK_CHARS, len(text))).extract(
                     ledger, text, state.get("turns", 0)
                 )
-            except LLMError as error:
+            except BadReply as error:
+                state.pop("transient", None)
                 state["failures"] = state.get("failures", 0) + 1
                 reason = one_line(error)
-                log(f"extraction failed ({state['failures']}): {reason}")
-                state["last_error"] = {"time": timestamp(), "message": reason}
-                if state["failures"] < MAX_FAILURES:
+                log(f"unusable reply ({state['failures']}): {reason}")
+                note_error(state, reason)
+                if end is None or state["failures"] < MAX_FAILURES:
                     session.save_state(state)
                     return False
-                log("giving up on this part of the transcript")
-                warn(session, state, reason)
+                skipped += len(text)
+                why_skipped = f"the model gave no usable answer {MAX_FAILURES} times: {reason}"
+            except LLMError as error:
+                state["transient"] = state.get("transient", 0) + 1
+                reason = one_line(error)
+                log(f"extraction failed ({state['transient']}): {reason}")
+                note_error(state, reason)
+                if state["transient"] >= MAX_FAILURES:
+                    warn(session, state, reason)
+                session.save_state(state)
+                return False
             else:
                 ledger.save(session.ledger_path)
-                state.pop("last_error", None)
-                state.pop("warned", None)
-                session.set_notice("")
+                recovered(session, state)
             usage = state.setdefault("extraction", {"calls": 0, "input_tokens": 0, "output_tokens": 0})
             for key in usage:
                 usage[key] += getattr(llm.usage, key)
-        state["offset"], state["failures"] = end, 0
+        if end is not None:
+            state["offset"], state["failures"] = end, 0
+            if skipped:  # only now is the cursor past it
+                record_skip(session, state, skipped, why_skipped)
+                skipped = 0
         session.save_state(state)
+    if missing:
+        reason = f"the transcript file is missing: {transcript_path or '(none given)'}"
+        log(reason)
+        note_error(state, reason)
+        session.save_state(state)
+        return False
     return True
+
+
+def caught_up(session: Session, state: dict, data: dict) -> None:
+    """After a full catch-up: queue what a check made while behind could not see."""
+    offset = state.get("offset", 0)
+    size = session.behind_size()
+    if size is not None and offset >= size:
+        session.behind_path.unlink()
+    reports = session.reports()
+    report = reports[-1] if reports else {}
+    if not report.get("behind") or "caught_up" in report or offset < report.get("behind_size", 0):
+        return
+    active = session.ledger().active()
+    late = [i for i in active if report.get("known", {}).get(i.id) != i.text]
+    memory = loaded_memory(project_dir(data))
+    late = [r.item for r in PresenceVerifier().check(late, memory) if not r.present]
+    report["caught_up"] = [i.id for i in late]
+    repair = None
+    if late:
+        _, pending = session.take_pending()
+        wanted = {i.id for i in late} | set(report["repaired"] if pending else [])
+        repair = build_repair([i for i in active if i.id in wanted], max_chars=repair_budget())
+        report.update(repaired=[i.id for i in repair.included], over_budget=[i.id for i in repair.dropped],
+                      repair_chars=len(repair.text), delivered=None)
+    try:
+        session.save_reports(reports)
+    except OSError:
+        log(traceback.format_exc())
+    if repair:
+        session.set_pending(repair.text, report.get("id", ""))
 
 
 def on_stop(data: dict, deadline: float) -> None:
@@ -161,87 +250,179 @@ def on_stop(data: dict, deadline: float) -> None:
                     data.get("last_assistant_message", "")):
             state["unprocessed"] = 0  # otherwise the next Stop retries
             session.save_state(state)
+            caught_up(session, state, data)
 
 
 def on_pre_compact(data: dict, deadline: float) -> str:
     session = Session(data.get("session_id", ""))
+    # Marked first, so a hook that is killed or locked out still leaves the mark.
+    try:
+        size = os.path.getsize(data.get("transcript_path") or "")
+    except OSError:
+        size = 0
+    session.dir.mkdir(parents=True, exist_ok=True)
+    session.behind_path.write_text(str(size), encoding="utf-8")
     with session.lock(wait=max(0.0, deadline - time.monotonic() - 20)) as held:
         if held:
-            state = session.state()
-            try:
+            try:  # on any failure, still print instructions from what the ledger has
+                state = session.state()
                 if catch_up(session, state, data.get("transcript_path", ""), deadline):
                     state["unprocessed"] = 0
                     session.save_state(state)
-            except Exception:  # still print instructions from what the ledger has
+                    if session.behind_path.exists():  # everything there was has been read
+                        session.behind_path.unlink()
+                    caught_up(session, state, data)
+            except Exception:
                 log(traceback.format_exc())
+    if option("STEER", "on").strip().lower() == "off":
+        return ""
     return keep_instructions(session.ledger().active())
 
 
 def on_post_compact(data: dict, deadline: float) -> None:
     session = Session(data.get("session_id", ""))
+    behind = session.behind_size()  # read before the ledger, which may be catching up
     items = session.ledger().active()
-    if not items:
-        return
     summary = data.get("compact_summary") or ""
-    if not summary:
-        log("PostCompact gave no compact_summary; nothing verified")
-        return
+    if behind is None:
+        if not items:
+            session.set_pending("")  # every item was retired, so an older repair is stale
+            return
+        if not summary:
+            # Nothing was checked, so an older undelivered repair still stands.
+            log("PostCompact gave no compact_summary; nothing verified")
+            return
+    checked = items if summary else []
     llm = None
     judge_error = None
     verifier = PresenceVerifier()
-    if option("VERIFIER", "judge").lower() != "presence":
+    if checked and option("VERIFIER", "judge").lower() != "presence":
         try:
             llm = make_llm(deadline)
             verifier = HybridVerifier(llm)
         except LLMError as error:
             judge_error = one_line(error)
             log(f"judge unavailable, using presence check: {judge_error}")
-    # CLAUDE.md is loaded again after compaction, so what it says is not lost.
-    memory = loaded_memory(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "")
-    results = verifier.check(items, f"{summary}\n\n{memory}")
+    results = []
+    if checked:
+        # CLAUDE.md is loaded again after compaction, so what it says is not lost.
+        results = verifier.check(checked, f"{summary}\n\n{loaded_memory(project_dir(data))}")
     # HybridVerifier keeps the lexical verdict when the judge gives none.
     unjudged = sum(r.method == "presence" for r in results)
     if llm and unjudged:
-        judge_error = f"no verdict from the model for {unjudged} of {len(items)} item(s)"
+        judge_error = f"no verdict from the model for {unjudged} of {len(checked)} item(s)"
         log(f"judge failed, using presence check: {judge_error}")
     missing = [r.item for r in results if not r.present]
-    repair = build_repair(missing, max_chars=min(number("MAX_REPAIR_CHARS", 4000), 9500))
-    session.set_pending(repair.text)
-    session.add_report(
-        {
-            "time": timestamp(),
-            "trigger": data.get("trigger"),
-            "verifier": verifier.method,
-            "judge_error": judge_error,
-            "checked": len(items),
-            "present": len(items) - len(missing),
-            "missing": [{"id": i.id, "category": i.category, "text": i.text} for i in missing],
-            "repaired": [i.id for i in repair.included],
-            "over_budget": [i.id for i in repair.dropped],
-            "summary_chars": len(summary),
-            "repair_chars": len(repair.text),
-            "model_calls": llm.usage.calls if llm else 0,
-            "input_tokens": llm.usage.input_tokens if llm else 0,
-            "output_tokens": llm.usage.output_tokens if llm else 0,
-            "delivered": None,
-        }
-    )
+    repair = build_repair(missing, max_chars=repair_budget())
+    transcript = data.get("transcript_path") or ""
+    try:
+        transcript_size = os.path.getsize(transcript)
+    except OSError:
+        transcript_size = None
+    report = {
+        "id": uuid.uuid4().hex[:12],
+        "time": timestamp(),
+        "trigger": data.get("trigger"),
+        "verifier": verifier.method,
+        "judge_error": judge_error,
+        "checked": len(checked),
+        "present": len(checked) - len(missing),
+        "missing": [{"id": i.id, "category": i.category, "text": i.text} for i in missing],
+        "repaired": [i.id for i in repair.included],
+        "over_budget": [i.id for i in repair.dropped],
+        "summary_chars": len(summary),
+        "repair_chars": len(repair.text),
+        "model_calls": llm.usage.calls if llm else 0,
+        "input_tokens": llm.usage.input_tokens if llm else 0,
+        "output_tokens": llm.usage.output_tokens if llm else 0,
+        "delivered": None,
+        "transcript": transcript,
+        "transcript_size": transcript_size,
+    }
+    if behind is not None:
+        report.update(behind=True, behind_size=behind, known={i.id: i.text for i in items})
+    with session.lock(wait=10):  # against a catch-up queueing late items; write even without it
+        if not summary and session.pending_path.exists():  # the older repair still stands
+            older = session.reports()
+            report["repaired"] = older[-1].get("repaired", []) if older else []
+        try:
+            session.add_report(report)  # first, so that whoever delivers finds it
+        except OSError:
+            log(traceback.format_exc())
+        if summary or not items:
+            session.set_pending(repair.text, report["id"])
+
+
+def drop_kept(session: Session, report_id: str, text: str, data: dict) -> tuple[str, list]:
+    """Take out of a repair what the messages kept by the compaction still say.
+
+    This waits until delivery: at PostCompact the transcript does not yet name them.
+    """
+    report = next((r for r in reversed(session.reports()) if r.get("id") == report_id), None)
+    path = data.get("transcript_path") or ""
+    if not report or report.get("transcript_size") is None or report.get("transcript") != path:
+        return text, []
+    kept_messages = preserved_text(path, report["transcript_size"])
+    if not kept_messages:
+        return text, []
+    header, *blocks = text.split("\n- (")
+    items = []
+    for number_, block in enumerate(blocks):
+        category, _, body = block.partition(") ")
+        items.append(Item(str(number_), category, body, 0))
+    present = [r.present for r in PresenceVerifier().check(items, kept_messages)]
+    left = [block for block, here in zip(blocks, present) if not here]
+    kept = [item.text for item, here in zip(items, present) if here]
+    return "\n- (".join([header, *left]) if left else "", kept
+
+
+def mark_delivered(session: Session, report_id: str, how: str, kept: list) -> None:
+    reports = session.reports()
+    for report in reversed(reports):
+        if not report_id or report.get("id") == report_id:
+            report["delivered"] = how
+            if kept:
+                report["kept"] = kept
+            session.save_reports(reports)
+            return
+
+
+def drop_stale_pending(session: Session) -> None:
+    """Files left by finished sessions would keep the shell shortcut in hooks.json off."""
+    for path in session.dir.parent.glob("*/pending-*.txt"):
+        try:
+            if path.parent != session.dir and time.time() - path.stat().st_mtime > STALE_PENDING:
+                path.unlink()
+        except OSError:
+            pass
 
 
 def deliver(data: dict, deadline: float) -> str:
-    """Hand the pending repair to the model and any notice to the user, once."""
+    """Hand the pending repair to the model and any notice to the user, once.
+
+    Once claimed, nothing here may fail to print them.
+    """
     session = Session(data.get("session_id", ""))
-    text, notice = session.take_pending(), session.take_notice()
+    drop_stale_pending(session)
+    report_id, text = session.take_pending()
+    notice = session.take_notice()
     event = data.get("hook_event_name")
+    claimed, kept = bool(text), []
+    if claimed:
+        try:
+            text, kept = drop_kept(session, report_id, text, data)
+        except Exception:
+            log(traceback.format_exc())
     output: dict = {}
     if notice:
         output["systemMessage"] = notice
     if text:
-        reports = session.reports()
-        if reports:
-            reports[-1]["delivered"] = event
-            write_json(session.report_path, reports)
         output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": text}
+    if claimed:
+        try:
+            mark_delivered(session, report_id, event if text else "kept messages", kept)
+        except Exception:
+            log(traceback.format_exc())
     return json.dumps(output) if output else ""
 
 
