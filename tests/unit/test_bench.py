@@ -98,6 +98,22 @@ def test_bad_checks_are_rejected(tmp_path, change, message):
         loader.load(path)
 
 
+def test_every_summary_gets_the_same_word_limit():
+    task = small_task()
+    ledger = harness.extract_ledger(task, Fake, Fake)
+    words = harness.summary_words(task, 0.25)
+    assert 50 < words < 150
+    for arm in ("structured_state", "summarization", "checkpoint_restore", *harness.LEDGER_ARMS):
+        for ratio in (0.25, 0):
+            Fake.seen = []
+            record = harness.run_arm(task, arm, Fake, Fake, ledger=ledger, detectors=False, summary_ratio=ratio)
+            assert record["error"] is None and record["summary_words"] == (words if ratio else None)
+            assert all(c["said_words"] > 0 for c in record["cycles"])
+            compacting = [s for _, s, _ in Fake.seen if s.startswith(("You compact an AI agent", "Write a checkpoint"))]
+            assert len(compacting) == (6 if arm == "checkpoint_restore" else 3)
+            assert all((f"at most {words} words" in s) == bool(ratio) for s in compacting), arm
+
+
 def test_judge_has_its_own_prompt_and_never_guesses():
     assert CONTEXT_PROMPT != JUDGE_SYSTEM
 
@@ -138,7 +154,7 @@ def test_ledger_arms_share_one_ledger_and_differ_only_in_treatment():
         assert not any("ledger of load-bearing" in system for _, system, _ in Fake.seen)
         summaries = [s for _, s, _ in Fake.seen if s.startswith("You compact an AI agent")]
         assert len(summaries) == 3
-        assert all(("must preserve" in s) == (arm in harness.STEERED) for s in summaries), arm
+        assert all(("check for a few items" in s) == (arm in harness.STEERED) for s in summaries), arm
         injected = [bool(c["injected_text"]) for c in record["cycles"]]
         assert all(injected) == (arm != "steer_only")
     # The verifier said everything was missing, so here repair equals blind re-injection.

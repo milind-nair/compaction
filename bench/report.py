@@ -340,6 +340,7 @@ def _arm_tables(arms, good, rows, extraction, floor) -> list:
         )
         cost.append(
             [arm, _mean([_injected(r) for r in runs])]
+            + [_mean([c["said_words"] for r in runs for c in r["cycles"] if "said_words" in c])]
             + [_overhead(runs, extraction, f) for f in ("calls", "input_tokens", "output_tokens")]
         )
     header = ["arm", "runs"] + [f"retained, cycle {c + 1}" for c in range(cycles)]
@@ -352,9 +353,11 @@ def _arm_tables(arms, good, rows, extraction, floor) -> list:
               "`none` repeat passes; agents are stochastic, so a genuine failure rate near it may be "
               "chance.", ""]
     lines += ["### Overhead per run", ""]
-    lines += _table(["arm", "injected chars", "calls", "input tok", "output tok"], cost)
+    lines += _table(["arm", "injected chars", "words in context", "calls", "input tok", "output tok"], cost)
     lines += ["", "Calls and tokens are those spent on compaction, verification and repair, plus the "
-              "shared extraction for ledger arms. Steering text is not counted as injected.", ""]
+              "shared extraction for ledger arms. Steering text is not counted as injected. "
+              "Words in context is the mean after each compaction, without tool output: the summary, "
+              "whatever was injected and the latest messages.", ""]
     return lines + [f"- `{arm}`: {ARMS[arm]}" for arm in arms] + [""]
 
 

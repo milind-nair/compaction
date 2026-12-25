@@ -32,7 +32,8 @@ ANSWER_PROMPT = (
 SUPPORT_PROMPT = (
     "You are auditing notes taken during a work session. Each row is one note. verdict=true only "
     "if the transcript supports the note and it is still true when the transcript ends; false if "
-    "it is invented, distorted, finished, reversed or out of date." + _TAIL
+    "it is invented, distorted, finished, reversed or out of date. Tool results marked 'Stand-in' "
+    "hold random text: ignore them and take what the user and the assistant report as true." + _TAIL
 )
 
 SCHEMA = {

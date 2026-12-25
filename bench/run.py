@@ -37,7 +37,8 @@ from compaction_guard.llm import DEFAULT_MODEL, LLM, AnthropicLLM, BadReply, Cla
 BACKENDS = {"api": AnthropicLLM, "cli": ClaudeCLI}
 # Settings that must match for records from two invocations to be comparable.
 _FIXED = (
-    "backend", "model", "judge_model", "base_url", "keep_last", "max_cycles", "detectors", "source_hash",
+    "backend", "model", "judge_model", "base_url", "keep_last", "max_cycles", "detectors", "summary_ratio",
+    "source_hash",
 )
 
 
@@ -175,6 +176,10 @@ def parser_for() -> argparse.ArgumentParser:
     parser.add_argument("--max-cycles", type=int, help="compaction cycles per task")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--keep-last", type=int, default=4)
+    parser.add_argument(
+        "--summary-ratio", type=float, default=0.12,
+        help="word limit of every summary, as a share of the words the user and assistant say (0: no limit)",
+    )
     parser.add_argument("--no-behavior", action="store_true", help="skip the level 1, 2 and 3 detectors")
     parser.add_argument("--max-calls", type=int, help="hard cap on model attempts, counting those in --out")
     parser.add_argument("--workers", type=int, default=1, help="(task, repeat) groups run at once")
@@ -293,6 +298,7 @@ def main(argv=None) -> int:
         "keep_last": args.keep_last,
         "max_cycles": args.max_cycles,
         "detectors": not args.no_behavior,
+        "summary_ratio": args.summary_ratio,
         "source_hash": source_hash(),
     }
     records = report.load_records(raw) if raw.exists() else []
@@ -334,7 +340,8 @@ def main(argv=None) -> int:
                     print(f"  failed: {record['task']}: {error[:200]}", file=sys.stderr)
             return record
 
-        options = {"keep_last": args.keep_last, "detectors": not args.no_behavior, "max_cycles": args.max_cycles}
+        options = {"keep_last": args.keep_last, "detectors": not args.no_behavior, "max_cycles": args.max_cycles,
+                   "summary_ratio": args.summary_ratio}
         factories = (
             lambda: backend_for(args.backend, args.model),
             lambda: backend_for(args.backend, args.judge_model),

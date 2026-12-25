@@ -1,6 +1,6 @@
 # Benchmark
 
-**There are no results yet.** It has not been run against a real model.
+**There are no results yet.** Only small pilot runs have been made, to test the setup.
 
 It asks two questions:
 
@@ -26,6 +26,18 @@ All six summarize and keep the latest messages (`--keep-last`). Blind re-injecti
 repair share one budget, one block format and one injection point. The other arms are
 `none` (no compaction, the reference), `truncation`, `observation_masking`,
 `structured_state` and `checkpoint_restore`.
+
+Every summary (and checkpoint) is asked to stay within the same word limit: `--summary-ratio`,
+by default 12% of the words the user and assistant say in the task. The scripted dialogue is
+short, so without a limit a "summary" can hold nearly all of it and nothing is compacted: in a
+pilot, about 5,200 characters for 6,000 of dialogue. The limit was chosen by how much the plain
+`summarization` arm loses, before any ledger arm was run with a limit. In one repeat of all six
+tasks that arm still held 76% (107/140) of the facts after the last compaction at 25%, and 44%
+(62/140) at 12%. This makes the benchmark a test of heavy compaction, not of a typical summary.
+Models can overshoot the limit, so `summary.md` also gives the words left in context.
+
+The pilots also led to changes in the extractor prompt and the keep-list wording. They used the
+same tasks, so extractor recall here may be better than on conversations it was not tuned on.
 
 The ledger is extracted once per task and repeat, from the scripted turns only, and the
 five ledger arms read the same snapshots. Extraction calls are recorded once and added
@@ -134,7 +146,8 @@ for agreement and Cohen's kappa. A filled-in file is never overwritten.
 
 - The agent's turns are scripted. Actions taken at a compaction point are graded but not
   fed back, so one mistake cannot compound.
-- The tasks are synthetic and few, and the tool output is filler.
+- The tasks are synthetic and few, and the tool output is filler, labelled as a stand-in in every
+  arm so that agents do not argue with it.
 - One judge model, from the same model family as the agents, grades everything.
 - `checkpoint_restore` is our emulation of the pattern, not a third-party plugin.
 

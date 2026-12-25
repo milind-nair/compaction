@@ -11,8 +11,10 @@ REPAIR_HEADER = (
     "from earlier. They are still in force:"
 )
 KEEP_HEADER = (
-    "The summary must preserve every item below. Keep exact names, numbers and paths, keep "
-    "the word 'not' where it appears, and do not merge items into vague statements."
+    "Write the full summary you would write without this note, covering everything that matters. "
+    "The list below is incomplete: it is a check for a few items, not an outline, so do not drop "
+    "or shorten anything because it is missing here. When the summary is done, make sure it also "
+    "states each of these, with exact names, numbers and paths and with every 'not':"
 )
 
 
