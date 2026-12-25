@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -48,11 +49,19 @@ class Ledger:
         return item
 
     def update(self, item_id: str, text: str, turn: int = 0) -> bool:
+        """Reword an active item. A retired item stays retired.
+
+        If another active item already says ``text``, this one is retired instead.
+        """
         item = self.items.get(item_id)
         text = " ".join(str(text).split())
-        if item is None or not text:
+        if item is None or not item.active or not text:
             return False
-        item.text, item.turn, item.active = text, turn, True
+        wanted = _normalize(text)
+        if any(o is not item and o.active and _normalize(o.text) == wanted for o in self.items.values()):
+            item.active = False
+        else:
+            item.text, item.turn = text, turn
         return True
 
     def retire(self, item_id: str) -> bool:
@@ -77,7 +86,7 @@ class Ledger:
                 kind = op["op"]
                 if kind == "add":
                     before = self._next
-                    self.add(op["category"], op["text"], turn)
+                    self.add(op.get("category", "fact"), op["text"], turn)
                     counts["added" if self._next > before else "skipped"] += 1
                 elif kind == "update" and self.update(op["id"], op["text"], turn):
                     counts["updated"] += 1
@@ -106,10 +115,42 @@ class Ledger:
 
     @classmethod
     def load(cls, path) -> "Ledger":
-        path = Path(path)
-        if not path.exists():
+        """The saved ledger, or an empty one if there is no file. A damaged file raises."""
+        try:
+            text = _read_text(Path(path))
+        except (FileNotFoundError, NotADirectoryError):
             return cls()
-        return cls.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        return cls.from_dict(json.loads(text))
+
+
+def _retry(action):
+    """Windows raises PermissionError while another process has the file open; wait up to 1 s."""
+    deadline = time.monotonic() + 1.0
+    delay = 0.01
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
+
+
+def _read_text(path: Path) -> str:
+    return _retry(lambda: path.read_text(encoding="utf-8"))
+
+
+def read_json(path, default):
+    """The file's JSON, or ``default`` if it is missing or not valid JSON.
+
+    A file that stays locked raises PermissionError: taking it for empty would
+    overwrite what it holds.
+    """
+    try:
+        return json.loads(_read_text(Path(path)))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return default
 
 
 def write_json(path, data) -> None:
@@ -117,6 +158,13 @@ def write_json(path, data) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, indent=2, ensure_ascii=False)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, ensure_ascii=False)
+        _retry(lambda: os.replace(tmp, path))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

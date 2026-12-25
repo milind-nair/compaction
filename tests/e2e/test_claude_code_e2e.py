@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -78,6 +79,8 @@ class Model:
         if self.tool_after_compaction and self.calls["summary"]:
             self.tool_after_compaction = False  # the turn goes on with one more tool call
             return Reply(tool_name="Read", tool_input={"file_path": self.tool_file})
+        if "RECITE" in user:
+            return Reply(RULE)
         tokens = 150_000 if self.big_marker and self.big_marker in user else 10
         if "USE-TOOL" in user and "tool_result" not in user:
             return Reply(tool_name="Read", tool_input={"file_path": self.tool_file}, input_tokens=tokens)
@@ -87,7 +90,7 @@ class Model:
 class Claude:
     """One interactive headless session, fed one message at a time."""
 
-    def __init__(self, tmp: Path, url: str, **extra_env) -> None:
+    def __init__(self, tmp: Path, url: str, args: tuple = (), **extra_env) -> None:
         home = tmp / "home"
         work = tmp / "work"
         home.mkdir(exist_ok=True)
@@ -101,13 +104,14 @@ class Claude:
             CLAUDE_CONFIG_DIR=str(home / ".claude"),
             ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="test-key",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_PROXY="127.0.0.1,localhost",
-            COMPACTION_GUARD_BACKEND="cli", **extra_env,
+            COMPACTION_GUARD_BACKEND="cli",
         )
+        self.env.update(extra_env)
         self.stderr = open(tmp / "stderr.txt", "w")
         self.events: list[dict] = []
         self.proc = subprocess.Popen(
             [CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
-             "--verbose", "--plugin-dir", str(ROOT), "--model", "claude-haiku-5-5"],
+             "--verbose", "--plugin-dir", str(ROOT), "--model", "claude-haiku-5-5", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr,
             text=True, encoding="utf-8", env=self.env, cwd=work,
         )
@@ -138,13 +142,41 @@ class Claude:
             self.proc.kill()
             self.stderr.close()
 
+    def find(self, name: str) -> list[Path]:
+        # os.walk, not rglob: Claude Code nests past Windows' 260-character path
+        # limit under this home, and rglob raises there on Python 3.9.
+        return [Path(root) / name for root, _, files in os.walk(self.home) if name in files]
+
     def state_file(self, name: str) -> Path:
-        found = list(self.home.rglob(name))
+        found = self.find(name)
         assert found, f"{name} was not written; errors: {self.errors()}"
         return found[0]
 
+    def wait_for(self, what: str, ready, seconds: float = 60):
+        """Poll for the work of an async Stop hook; returns what ``ready`` found."""
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                found = ready()
+            except (OSError, ValueError):  # caught mid-write or mid-rename
+                found = None
+            if found:
+                return found
+            assert time.monotonic() < deadline, f"no {what}; errors: {self.errors()}"
+            time.sleep(0.2)
+
+    def wait_for_stop(self, turns: int) -> None:
+        """Until the async Stop hook has recorded this many turns."""
+
+        def recorded():
+            found = self.find("state.json")
+            state = json.loads(found[0].read_text(encoding="utf-8")) if found else {}
+            return state.get("turns", 0) >= turns and not state.get("unprocessed")
+
+        self.wait_for(f"Stop hook for turn {turns}", recorded)
+
     def errors(self) -> str:
-        return "".join(p.read_text(encoding="utf-8") for p in self.home.rglob("errors.log"))
+        return "".join(p.read_text(encoding="utf-8") for p in self.find("errors.log"))
 
 
 def text_of(body: dict) -> str:
@@ -167,6 +199,65 @@ def repair_blocks(body: dict) -> list[str]:
                     lines.append(line)
                 found.append("\n".join(lines))
     return found
+
+
+def strings(value):
+    """Every string in an event, looking inside JSON that a hook printed."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, str):
+        yield value
+        if value.lstrip().startswith("{"):
+            try:
+                inner = json.loads(value)
+            except ValueError:
+                return
+            yield from strings(inner)
+
+
+def test_a_backend_that_cannot_work_is_reported_to_the_user_once(tmp_path):
+    # The API backend, with an anthropic package that fails to import.
+    blocked = tmp_path / "blocked" / "anthropic"
+    blocked.mkdir(parents=True)
+    (blocked / "__init__.py").write_text("raise ImportError('blocked by the test')\n")
+    model = Model()
+    with MockAPI(model) as api:
+        claude = Claude(
+            tmp_path, api.url, args=("--include-hook-events",),
+            COMPACTION_GUARD_BACKEND="api", PYTHONPATH=str(blocked.parent),
+        )
+
+        def turns_recorded():
+            found = claude.find("state.json")
+            return found and json.loads(found[0].read_text(encoding="utf-8")).get("turns", 0) >= 2
+
+        try:
+            claude.say(f"Project rule: {RULE}")
+            notice = claude.wait_for(
+                "pending notice",
+                lambda: [p.read_text(encoding="utf-8").strip() for p in claude.find("pending-notice.txt")],
+            )[0]
+            before = len(claude.events)
+            claude.say(FACT)
+            delivering = claude.events[before:]
+            claude.wait_for("second Stop hook", turns_recorded)
+            time.sleep(3)  # the same hook goes on to try the backend again
+            assert not claude.find("pending-notice.txt")
+            before = len(claude.events)
+            claude.say("And one more thing.")
+            after = claude.events[before:]
+        finally:
+            claude.close()
+
+    assert "compaction-guard is not recording this session" in notice
+    shown = lambda events: any(notice in text for event in events for text in strings(event))
+    assert shown(delivering), delivering
+    assert not shown(after), after
+    # It is for the user: the model never sees it.
+    assert not any("is not recording this session" in text_of(body) for body in model.calls["main"])
 
 
 def test_manual_compact_is_verified_and_repaired(tmp_path):
@@ -209,8 +300,29 @@ def test_manual_compact_is_verified_and_repaired(tmp_path):
     assert "1/2 items survived, 1 repaired" in status and RULE in status
 
 
+def test_a_rule_still_in_the_kept_messages_is_not_injected(tmp_path):
+    """Claude Code keeps the latest messages word for word and names them after PostCompact."""
+    model = Model()
+    with MockAPI(model) as api:
+        claude = Claude(tmp_path, api.url)
+        try:
+            claude.say(FACT)
+            claude.say("RECITE the project rule.")  # the reply is the latest message
+            claude.wait_for_stop(2)
+            claude.say("/compact")
+            claude.say("Please carry on.")
+        finally:
+            claude.close()
+
+    assert claude.errors() == ""
+    report = json.loads(claude.state_file("reports.json").read_text(encoding="utf-8"))[-1]
+    assert [m["text"] for m in report["missing"]] == [RULE]  # the summary alone lacks it
+    assert report["kept"] == [RULE] and report["delivered"] == "kept messages"
+    assert repair_blocks(model.calls["main"][-1]) == []
+
+
 @pytest.mark.parametrize(
-    "tool_after_compaction, delivered_by", [(True, "PostToolUse"), (False, "UserPromptSubmit")]
+    "tool_after_compaction, delivered_by", [(True, "PostToolBatch"), (False, "UserPromptSubmit")]
 )
 def test_auto_compact_mid_turn(tmp_path, tool_after_compaction, delivered_by):
     """Compaction fires inside a turn; the repair goes out at the first chance."""
@@ -221,10 +333,12 @@ def test_auto_compact_mid_turn(tmp_path, tool_after_compaction, delivered_by):
         claude = Claude(tmp_path, api.url, CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000")
         target.write_text("notes\n", encoding="utf-8")
         try:
-            claude.say(f"Project rule: {RULE} {filler}")
-            claude.say(f"{FACT} {filler}")
-            claude.say(f"More context. {filler}")
-            claude.say(f"Even more context. {filler}")
+            earlier = (f"Project rule: {RULE}", FACT, "More context.", "Even more context.")
+            for turn, text in enumerate(earlier, 1):
+                claude.say(f"{text} {filler}")
+                # The mock answers at once; without this, the Stop hooks fall so far
+                # behind that old text is dropped from the backlog.
+                claude.wait_for_stop(turn)
             model.tool_after_compaction = tool_after_compaction
             claude.say(f"USE-TOOL BIG-TURN {filler}")
             claude.say("What next?")

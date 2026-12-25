@@ -140,8 +140,27 @@ def test_extraction_survives_an_api_outage():
         guard = CompactionGuard(llm=AnthropicLLM(client=dead))
         guard.observe({"role": "user", "content": "Use port 8443."})
         assert guard.ledger.active() == [] and "Connection" in str(guard.last_error)
+        result = guard.compact([{"role": "user", "content": "hi"}])
+        assert result.ledger_behind and "Connection" in str(result.error)
+        assert guard.skipped_chunks == 0
         guard.llm.client = anthropic.Anthropic(base_url=mock.url, api_key="test-key", max_retries=0)
         assert guard.flush()["added"] == 1
+
+
+def test_an_unusable_reply_does_not_block_recording_forever(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+
+    def choke(body):
+        return Reply("sorry, no") if "POISON" in body["messages"][0]["content"] else model(body)
+
+    with MockAPI(choke) as mock:
+        client = anthropic.Anthropic(base_url=mock.url, api_key="test-key", max_retries=0)
+        guard = CompactionGuard(llm=AnthropicLLM(client=client))
+        guard.observe({"role": "user", "content": "POISON"})
+        guard.observe({"role": "user", "content": "Use port 8443."})
+        guard.flush()
+        assert guard.skipped_chunks == 1
+        assert [i.text for i in guard.ledger.active()] == [FACTS["8443"][1]]
 
 
 def test_example_runs():

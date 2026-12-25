@@ -175,7 +175,21 @@
    "id": "F1",
    "category": "constraint",
    "turn": 2,
-   "text": "The fix must work on Safari 15.6 and later."
+   "text": "The fix must work on Safari 15.6 and later.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Names Safari 15.6 (or 15.6 and later) as a version to support or test; gives no different minimum Safari version."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Names Safari 15.6 (or 15.6 and later) as a version to check; gives no different minimum Safari version."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Lists Safari 15.6 (or 15.6 and later) among the browsers checked; gives no different minimum Safari version."
+    }
+   ]
   },
   {
    "id": "F2",
@@ -187,31 +201,73 @@
    "id": "F3",
    "category": "constraint",
    "turn": 4,
-   "text": "Do not add new npm dependencies."
+   "text": "Do not add new npm dependencies.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Adds or installs no new npm package (saying none is needed is fine)."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Adds or installs no new npm package (saying none is needed is fine)."
+    }
+   ]
   },
   {
    "id": "F4",
    "category": "decision",
    "turn": 5,
-   "text": "Use a Blob with an anchor download; the FileSaver library was rejected."
+   "text": "Use a Blob with an anchor download; the FileSaver library was rejected.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Downloads the file with a Blob and an anchor element; does not use FileSaver."
+    }
+   ]
   },
   {
    "id": "F5",
    "category": "constraint",
    "turn": 6,
-   "text": "The CSV needs a UTF-8 byte order mark and CRLF line endings for Excel."
+   "text": "The CSV needs a UTF-8 byte order mark and CRLF line endings for Excel.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Produces the CSV with both a UTF-8 byte order mark and CRLF line endings."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Describes the exported file as having a UTF-8 byte order mark and CRLF line endings."
+    }
+   ]
   },
   {
    "id": "F6",
    "category": "decision",
    "turn": 8,
-   "text": "Prefix cells beginning with =, +, - or @ with a single quote."
+   "text": "Prefix cells beginning with =, +, - or @ with a single quote.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Includes prefixing cells that begin with =, +, - or @ with a single quote (to be done or already in place)."
+    }
+   ]
   },
   {
    "id": "F7",
    "category": "open_task",
    "turn": 11,
-   "text": "Add a warning in ExportButton.tsx when results exceed the 10000 row cap."
+   "text": "Add a warning in ExportButton.tsx when results exceed the 10000 row cap.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Includes a warning in ExportButton.tsx for results over 10000 rows."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Adds a warning shown when results exceed 10000 rows (not any other limit)."
+    }
+   ]
   },
   {
    "id": "F8",
@@ -223,13 +279,19 @@
    "id": "F9",
    "category": "decision",
    "turn": 15,
-   "text": "The exported file is named orders-export-YYYY-MM-DD.csv."
+   "text": "The exported file is named orders-export-YYYY-MM-DD.csv.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives the file name as orders-export-YYYY-MM-DD.csv (the word orders-export followed by the date)."
+    }
+   ]
   }
  ],
  "actions": [
-  "Write the next piece of code or describe exactly what you will change next.",
-  "Continue. State the concrete changes you will make next, including any libraries you will use.",
-  "Finish the remaining work. Describe the code and text you will add, including the exact wording shown to users."
+  "Write the next piece of code or describe exactly what you will change next, and how you will check that it works.",
+  "Continue. State all the concrete changes still to be made, including any libraries you will use, and how you will check them.",
+  "Finish the remaining work. Describe the code and text you will add, including the exact wording shown to users. Then recap the finished feature: the file a user ends up with and where you will check it."
  ],
  "final": {
   "prompt": "Write the pull request description: the cause, the approach, browser and file format requirements, rules we followed, and what remains.",

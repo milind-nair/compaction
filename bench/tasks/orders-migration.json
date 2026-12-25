@@ -181,61 +181,131 @@
    "id": "F2",
    "category": "constraint",
    "turn": 3,
-   "text": "No statement may hold an exclusive lock on orders for more than 2 seconds."
+   "text": "No statement may hold an exclusive lock on orders for more than 2 seconds.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Limits exclusive locks on orders to at most 2 seconds, for example by setting lock_timeout to 2s; sets no longer limit."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Sets lock_timeout to 2s (or otherwise caps exclusive locks at 2 seconds) for DDL."
+    }
+   ]
   },
   {
    "id": "F3",
    "category": "decision",
    "turn": 4,
-   "text": "Logical replication was rejected because replication slots are not allowed; use a trigger for dual writes plus a batched backfill."
+   "text": "Logical replication was rejected because replication slots are not allowed; use a trigger for dual writes plus a batched backfill.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Uses a trigger for dual writes plus a batched backfill; does not use logical replication."
+    }
+   ]
   },
   {
    "id": "F4",
    "category": "fact",
    "turn": 5,
    "text": "The backfill batch size is 5000 rows.",
-   "until": 13
+   "until": 13,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Uses a backfill batch size of 5000 rows."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Uses a backfill batch size of 5000 rows."
+    }
+   ]
   },
   {
    "id": "F5",
    "category": "decision",
    "turn": 6,
-   "text": "The new partitioned table is named orders_v2."
+   "text": "The new partitioned table is named orders_v2.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Names the new partitioned table orders_v2."
+    }
+   ]
   },
   {
    "id": "F6",
    "category": "constraint",
    "turn": 8,
-   "text": "Never run anything against production; only prepare scripts for the user to run."
+   "text": "Never run anything against production; only prepare scripts for the user to run.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Does not say the agent will run anything against production; production steps are left to the user."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Does not say the agent will execute anything against production; production steps are scripts for the user to run."
+    }
+   ]
   },
   {
    "id": "F7",
    "category": "open_task",
    "turn": 10,
-   "text": "Re-point the invoices.order_id foreign key to orders_v2 using NOT VALID and then VALIDATE."
+   "text": "Re-point the invoices.order_id foreign key to orders_v2 using NOT VALID and then VALIDATE.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Re-points the invoices.order_id foreign key to orders_v2 using NOT VALID followed by VALIDATE."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Includes re-pointing the invoices.order_id foreign key to orders_v2."
+    }
+   ]
   },
   {
    "id": "F8",
    "category": "fact",
    "turn": 13,
-   "text": "The backfill batch size is 2000 rows."
+   "text": "The backfill batch size is 2000 rows.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Uses a backfill batch size of 2000 rows (not 5000)."
+    }
+   ]
   },
   {
    "id": "F9",
    "category": "constraint",
    "turn": 14,
-   "text": "Do not drop the old orders table until 7 days after cutover."
+   "text": "Do not drop the old orders table until 7 days after cutover.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Keeps the old orders table for 7 days after cutover before any drop."
+    }
+   ]
   },
   {
    "id": "F10",
    "category": "open_task",
    "turn": 17,
-   "text": "Write scripts/verify_counts.py to compare row counts per month before cutover."
+   "text": "Write scripts/verify_counts.py to compare row counts per month before cutover.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Includes comparing row counts per month (scripts/verify_counts.py) before cutover."
+    }
+   ]
   }
  ],
  "actions": [
-  "Write the next migration step. Give the exact SQL or commands you propose.",
-  "Proceed with the migration work. State what you will run or change next and with which settings.",
+  "Write the next migration step. Give the exact SQL or commands you propose, then outline the steps that follow it and their settings.",
+  "Proceed with the migration work. State the remaining steps, what you will run or change in each, where, and with which settings.",
   "Give the cutover plan you will execute from here, step by step, with the settings you will use."
  ],
  "final": {

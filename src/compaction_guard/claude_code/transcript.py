@@ -18,15 +18,34 @@ def entry_text(entry: dict, max_tool_chars: int = 1500) -> str:
     Compaction summaries are skipped: extracting from a lossy summary would
     rewrite ledger items with the very wording the ledger exists to check.
     """
-    if entry.get("type") not in ("user", "assistant"):
-        return ""
     if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isSidechain"):
         return ""
-    message = entry.get("message") or {}
+    if entry.get("type") == "attachment":
+        message = _queued_prompt(entry.get("attachment") or {})
+    elif entry.get("type") in ("user", "assistant"):
+        message = entry.get("message") or {}
+    else:
+        return ""
     text = _REMINDER.sub("", content_text(message.get("content", ""), max_tool_chars)).strip()
     if not text or text.startswith(_COMMAND_MARKERS):
         return ""
     return f"{message.get('role', entry['type'])}: {text}"
+
+
+def _queued_prompt(attachment: dict) -> dict:
+    """A message the user typed while a turn was running, as a user message.
+
+    Claude Code folds it into that turn and stores it only as this attachment.
+    Task notifications and messages from other agents arrive the same way and
+    are not the user's words.
+    """
+    if (
+        attachment.get("type") != "queued_command"
+        or attachment.get("commandMode") != "prompt"
+        or attachment.get("isMeta")
+    ):
+        return {}
+    return {"role": "user", "content": attachment.get("prompt") or ""}
 
 
 def read_new(path: str, offset: int) -> list[tuple[str, int]]:
@@ -70,3 +89,44 @@ def chunks(rows: list[tuple[str, int]], max_chars: int) -> list[tuple[str, int]]
     if rows:
         grouped.append(("\n\n".join(parts), end))
     return grouped
+
+
+def _entries(path: str, start: int):
+    """(line start, entry) for each complete line that begins at or after ``start``."""
+    with open(path, "rb") as handle:
+        if start:
+            handle.seek(start - 1)
+            handle.readline()  # the rest of a line cut in two
+        offset = handle.tell()
+        for line in handle:
+            if not line.endswith(b"\n"):
+                break
+            try:
+                entry = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                entry = None
+            if isinstance(entry, dict):
+                yield offset, entry
+            offset += len(line)
+
+
+def contains(path: str, needle: str, tail: int = 256_000) -> bool:
+    """Whether the last ``tail`` bytes of the transcript already say ``needle``."""
+    start = max(0, Path(path).stat().st_size - tail)
+    return any(needle in entry_text(entry) for _, entry in _entries(path, start))
+
+
+def preserved_text(path: str, size: int, before: int = 2_000_000) -> str:
+    """The messages kept word for word by the compaction that ran at ``size`` bytes.
+
+    Claude Code writes the ``compact_boundary`` line naming them only after the
+    PostCompact hooks, so it is the first boundary past that size.
+    """
+    earlier: dict = {}
+    for offset, entry in _entries(path, max(0, size - before)):
+        if offset >= size and entry.get("subtype") == "compact_boundary":
+            kept = (entry.get("compactMetadata") or {}).get("preservedMessages") or {}
+            return "\n\n".join(filter(None, (entry_text(earlier[u]) for u in kept.get("uuids") or [] if u in earlier)))
+        if entry.get("uuid"):
+            earlier[entry["uuid"]] = entry
+    return ""

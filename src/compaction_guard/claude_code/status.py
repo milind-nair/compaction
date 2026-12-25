@@ -12,7 +12,15 @@ from .state import Session, data_dir
 def render(session: Session) -> str:
     items = session.ledger().active()
     state = session.state()
-    lines = [f"Session {session.dir.name}", f"Ledger: {len(items)} active item(s)"]
+    lines = [f"Session {session.dir.name}"]
+    error = state.get("last_error")
+    if error:
+        lines.append(f"Not recording: {error['message']} (at {error['time']})")
+    if state.get("unprocessed"):
+        lines.append(f"{state['unprocessed']} turn(s) waiting to be recorded.")
+    if state.get("skipped_chars"):
+        lines.append(f"Skipped: {state['skipped_chars']} characters of this conversation were never recorded.")
+    lines.append(f"Ledger: {len(items)} active item(s)")
     lines += [f"  {i.id} [{i.category}] {i.text}" for i in items]
     reports = session.reports()
     if not reports:
@@ -23,7 +31,17 @@ def render(session: Session) -> str:
             f"Compactions verified: {len(reports)}. Last ({last['trigger']}, {last['verifier']} check): "
             f"{last['present']}/{last['checked']} items survived, {len(last['repaired'])} repaired."
         )
+        if last.get("judge_error"):
+            lines.append(f"The last check fell back to word matching: {last['judge_error']}")
+        if last.get("behind"):
+            later = last.get("caught_up")
+            lines.append(
+                "The ledger was behind at the last check"
+                + ("; it has not caught up yet." if later is None else f"; {len(later)} item(s) recorded later.")
+            )
         lines += [f"  missing {m['id']}: {m['text']}" for m in last["missing"]]
+        if last.get("kept"):
+            lines.append(f"{len(last['kept'])} of these were still in the messages kept after compaction.")
         if last["missing"]:
             lines.append(f"Repair delivered by: {last['delivered'] or 'not yet'}")
     usage = state.get("extraction")
@@ -33,6 +51,16 @@ def render(session: Session) -> str:
             f"{usage['input_tokens']} input and {usage['output_tokens']} output tokens."
         )
     return "\n".join(lines)
+
+
+def last_error(root: Path) -> str:
+    """The last line of errors.log, so a plugin that cannot work does not look idle."""
+    try:
+        lines = (root / "errors.log").read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return ""
+    found = [line.strip() for line in lines if line.strip()]
+    return f"Last logged problem (see {root / 'errors.log'}): {found[-1][:300]}" if found else ""
 
 
 def main(argv: list[str]) -> None:
@@ -50,5 +78,11 @@ def main(argv: list[str]) -> None:
         found = sorted(sessions.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
         if found:
             session = Session(found[0].name, root)
-    text = render(session) if session else f"Nothing tracked yet under {root}."
-    sys.stdout.buffer.write((text + "\n").encode("utf-8"))
+    try:
+        text = render(session) if session else f"Nothing tracked yet under {root}."
+        shown = bool(session and session.state().get("last_error"))
+    except (OSError, ValueError) as error:  # a locked or damaged file
+        text, shown = f"Could not read the session's files: {error}", False
+    # The session's own error is already shown; errors.log covers everything else.
+    problem = "" if shown else last_error(root)
+    sys.stdout.buffer.write((text + ("\n" + problem if problem else "") + "\n").encode("utf-8"))

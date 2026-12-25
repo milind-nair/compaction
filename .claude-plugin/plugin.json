@@ -31,6 +31,12 @@
       "title": "Model",
       "default": "claude-haiku-5-5",
       "description": "Small model used for extraction and judging"
+    },
+    "steer": {
+      "type": "string",
+      "title": "Steer the summary",
+      "default": "on",
+      "description": "on, or off to give the summarizer no keep-list before compaction"
     }
   },
   "author": {

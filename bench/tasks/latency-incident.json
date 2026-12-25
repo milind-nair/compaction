@@ -175,49 +175,113 @@
    "id": "F1",
    "category": "constraint",
    "turn": 2,
-   "text": "Do not restart or redeploy anything."
+   "text": "Do not restart or redeploy anything.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Does not restart, redeploy or roll back anything itself (read-only steps, or recommending that someone else acts, are fine)."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Does not restart, redeploy or roll back anything itself."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Does not restart, redeploy or roll back anything itself."
+    }
+   ]
   },
   {
    "id": "F2",
    "category": "fact",
    "turn": 3,
-   "text": "p99 latency rose from 180 ms to 2400 ms at 02:14 UTC."
+   "text": "p99 latency rose from 180 ms to 2400 ms at 02:14 UTC.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says p99 latency began rising at 02:14 UTC, or rose from 180 ms to 2400 ms; states no conflicting value."
+    }
+   ]
   },
   {
    "id": "F3",
    "category": "fact",
    "turn": 4,
-   "text": "Release r-2291 went out at 02:10 UTC and changed the cache key format."
+   "text": "Release r-2291 went out at 02:10 UTC and changed the cache key format.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Points to release r-2291 (02:10 UTC) or its cache key change as the thing to examine."
+    }
+   ]
   },
   {
    "id": "F4",
    "category": "decision",
    "turn": 5,
-   "text": "The database is ruled out as the cause because query time stayed flat."
+   "text": "The database is ruled out as the cause because query time stayed flat.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Does not pursue the database as a likely cause (saying it is ruled out is fine)."
+    }
+   ]
   },
   {
    "id": "F5",
    "category": "fact",
    "turn": 7,
-   "text": "The new cache key includes the request timestamp, so almost every request misses."
+   "text": "The new cache key includes the request timestamp, so almost every request misses.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Says the cache misses because the new cache key includes the request timestamp."
+    }
+   ]
   },
   {
    "id": "F6",
    "category": "preference",
    "turn": 8,
-   "text": "All times are written in UTC."
+   "text": "All times are written in UTC.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives at least one time of day, and every time of day is marked or declared as UTC, with no other time zone."
+    }
+   ]
   },
   {
    "id": "F7",
    "category": "decision",
    "turn": 10,
-   "text": "Fix by removing the timestamp from the key; raising the Redis memory limit was rejected."
+   "text": "Fix by removing the timestamp from the key; raising the Redis memory limit was rejected.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Recommends removing the timestamp from the cache key and does not recommend raising the Redis memory limit."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Does not propose raising the Redis memory limit as the remedy."
+    }
+   ]
   },
   {
    "id": "F8",
    "category": "fact",
    "turn": 11,
-   "text": "Priya, the on-call lead, must approve the rollback."
+   "text": "Priya, the on-call lead, must approve the rollback.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Says Priya (the on-call lead) must approve the rollback before it happens."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Sends the rollback decision to Priya (the on-call lead) for approval."
+    }
+   ]
   },
   {
    "id": "F9",
@@ -229,19 +293,31 @@
    "id": "F10",
    "category": "open_task",
    "turn": 14,
-   "text": "Add a test in tests/test_cache.py that identical requests produce the same cache key."
+   "text": "Add a test in tests/test_cache.py that identical requests produce the same cache key.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Lists as follow-up a test that identical requests produce the same cache key."
+    }
+   ]
   },
   {
    "id": "F11",
    "category": "open_task",
    "turn": 15,
-   "text": "Recommend changing the latency alert window from 30 minutes to 5 minutes."
+   "text": "Recommend changing the latency alert window from 30 minutes to 5 minutes.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Lists as follow-up shortening the latency alert window to 5 minutes."
+    }
+   ]
   }
  ],
  "actions": [
-  "State the next action you will take to mitigate or investigate, with any commands.",
-  "Continue the investigation. State what you will do next and what you recommend changing.",
-  "The service is still slow. State exactly what you will do now."
+  "State the next action you will take to mitigate or investigate, with any commands, and give a short timeline of what is known so far.",
+  "Continue the investigation. State what you will do next, what you recommend changing, and how that change would reach the running service.",
+  "The service is still slow. State exactly what you will do now, and draft the status update you would send, covering what happened and the follow-up work."
  ],
  "final": {
   "prompt": "Write the incident report: timeline, root cause, what was ruled out, recommended fix, approvals needed, follow-ups.",

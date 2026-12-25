@@ -6,7 +6,7 @@ import pytest
 from compaction_guard.behavior import BehaviorChecker
 from compaction_guard.guard import CompactionGuard
 from compaction_guard.ledger import Ledger
-from compaction_guard.llm import LLM, LLMError
+from compaction_guard.llm import LLM, BadReply, LLMError
 from compaction_guard.repairer import REPAIR_HEADER
 from compaction_guard.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
 
@@ -146,3 +146,88 @@ def test_behavior_check_reports_violations_only():
     results = BehaviorChecker(Judge()).check([first, second], "assistant: added redis")
     assert [(r.present, r.method) for r in results] == [(False, "behavior"), (True, "behavior")]
     assert results[0].detail == "added redis"
+
+
+class Picky(FakeLLM):
+    """Gives a bad reply for text holding POISON, and no answer for text holding OUTAGE."""
+
+    outage = True
+
+    def complete(self, system, prompt, **kwargs):
+        if "maintain a ledger" in system:
+            transcript = prompt.split("<transcript>")[1]
+            self.prompts.append(transcript)
+            if "POISON" in transcript:
+                raise BadReply("refusal")
+            if "OUTAGE" in transcript and self.outage:
+                raise LLMError("rate limit")
+        return super().complete(system, prompt, **kwargs)
+
+
+def say(text):
+    return {"role": "user", "content": text}
+
+
+def test_partial_progress_is_saved_and_not_sent_again(tmp_path):
+    llm = Picky()
+    path = tmp_path / "l.json"
+    guard = CompactionGuard(llm=llm, ledger_path=path, every_n=3)
+    guard.extractor.max_chars = 40
+    for text in ("RULE: one." + " " * 24, "RULE: two." + " " * 24, "OUTAGE RULE: three."):
+        guard.observe(say(text))
+    assert sorted(i.text for i in Ledger.load(path).active()) == ["one.", "two."]
+    sent = len(llm.prompts)
+    llm.outage = False
+    assert guard.flush()["added"] == 1 and guard.last_error is None
+    assert not any("RULE: one" in p or "RULE: two" in p for p in llm.prompts[sent:])
+
+
+def test_a_chunk_is_dropped_after_three_bad_replies(tmp_path):
+    guard = CompactionGuard(llm=Picky(), ledger_path=tmp_path / "l.json")
+    guard.observe(say("POISON RULE: lost."))
+    guard.observe(say("RULE: kept."))
+    assert guard.ledger.active() == [] and guard.skipped_chunks == 0
+    guard.observe(say("RULE: also kept."))  # the third bad reply
+    assert sorted(i.text for i in guard.ledger.active()) == ["also kept.", "kept."]
+    assert guard.skipped_chunks == 1 and guard.skipped_chars > 0 and guard.last_error is None
+
+
+def test_transient_errors_never_drop_text():
+    llm = Picky()
+    guard = CompactionGuard(llm=llm)
+    guard.observe(say("OUTAGE RULE: patient."))
+    for _ in range(10):
+        assert guard.flush() is None
+    assert guard.skipped_chunks == 0
+    llm.outage = False
+    assert guard.flush()["added"] == 1
+
+
+def test_bad_replies_must_be_in_a_row():
+    llm = FakeLLM()
+    guard = CompactionGuard(llm=llm)
+    errors = [BadReply("a"), BadReply("b"), LLMError("network"), BadReply("c"), BadReply("d")]
+
+    def complete(*args, **kwargs):
+        raise errors.pop(0)
+
+    llm.complete = complete
+    guard.observe(say("RULE: x."))
+    for _ in range(4):
+        guard.flush()
+    assert not errors and guard.skipped_chunks == 0
+
+
+def test_compact_reports_that_the_ledger_is_behind():
+    llm = Picky()
+    guard = CompactionGuard(llm=llm, strategy=Truncate(keep_last=1), verify="presence")
+    result = guard.compact(history())
+    assert result.error is None and result.ledger_behind is False
+    guard.observe(say("OUTAGE RULE: unseen."))
+    result = guard.compact(history())
+    assert result.ledger_behind and "rate limit" in str(result.error)
+    guard.observe(say("RULE: seen."))  # joins the waiting text
+    llm.outage = False
+    result = guard.compact(history())
+    assert result.error is None and result.ledger_behind is False
+    assert sorted(i.text for i in guard.ledger.active()) == ["seen.", "unseen."]
