@@ -138,13 +138,18 @@ class Claude:
             self.proc.kill()
             self.stderr.close()
 
+    def find(self, name: str) -> list[Path]:
+        # os.walk, not rglob: Claude Code nests past Windows' 260-character path
+        # limit under this home, and rglob raises there on Python 3.9.
+        return [Path(root) / name for root, _, files in os.walk(self.home) if name in files]
+
     def state_file(self, name: str) -> Path:
-        found = list(self.home.rglob(name))
+        found = self.find(name)
         assert found, f"{name} was not written; errors: {self.errors()}"
         return found[0]
 
     def errors(self) -> str:
-        return "".join(p.read_text(encoding="utf-8") for p in self.home.rglob("errors.log"))
+        return "".join(p.read_text(encoding="utf-8") for p in self.find("errors.log"))
 
 
 def text_of(body: dict) -> str:

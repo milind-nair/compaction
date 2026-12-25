@@ -123,7 +123,7 @@ class ClaudeCLI(LLM):
                 # The system prompt goes through a file: a multi-line argument does
                 # not survive the claude.cmd shim that npm installs on Windows.
                 prompt_file = os.path.join(cwd, "system-prompt.txt")
-                with open(prompt_file, "w", encoding="utf-8") as handle:
+                with open(prompt_file, "w", encoding="utf-8", newline="\n") as handle:
                     handle.write(system)
                 command = [
                     self.executable, "-p",
@@ -134,19 +134,23 @@ class ClaudeCLI(LLM):
                     "--output-format", "json",
                     "--system-prompt-file", prompt_file,
                 ]
+                # Bytes, not text mode: text mode would turn every newline into
+                # CRLF on Windows, so the model would not see the prompt as written.
                 done = subprocess.run(
-                    command, input=prompt, capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=self.timeout, env=env, cwd=cwd,
+                    command, input=prompt.encode("utf-8"), capture_output=True,
+                    timeout=self.timeout, env=env, cwd=cwd,
                 )
-            reply = json.loads(done.stdout)
+            stdout = done.stdout.decode("utf-8", "replace")
+            stderr = done.stderr.decode("utf-8", "replace")
+            reply = json.loads(stdout)
             if isinstance(reply, list):  # the "verbose" setting prints every event
                 reply = next((e for e in reversed(reply) if e.get("type") == "result"), {})
             if not isinstance(reply, dict) or "result" not in reply and not reply.get("is_error"):
-                raise ValueError(f"no result in the reply: {done.stdout[:200]!r} {done.stderr[:200]}")
+                raise ValueError(f"no result in the reply: {stdout[:200]!r} {stderr[:200]}")
         except (OSError, subprocess.TimeoutExpired, ValueError) as error:
             raise LLMError(f"claude CLI call failed: {error}") from error
         if done.returncode != 0 or reply.get("is_error"):
-            raise LLMError(f"claude CLI call failed: {reply.get('result') or done.stderr[:300]}")
+            raise LLMError(f"claude CLI call failed: {reply.get('result') or stderr[:300]}")
         self.usage.record(reply.get("usage") or {})
         return reply.get("result") or ""
 

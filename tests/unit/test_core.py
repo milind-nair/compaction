@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+import sys
 
 from compaction_guard import ClaudeCLI, LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
 from compaction_guard.llm import parse_json
@@ -102,9 +103,23 @@ def test_judge_batches_long_ledgers():
 
 def test_cli_backend_reads_verbose_event_lists(monkeypatch):
     class Done:
-        returncode, stderr = 0, ""
-        stdout = json.dumps([{"type": "system"}, {"type": "result", "result": "hi", "usage": {"input_tokens": 3}}])
+        returncode, stderr = 0, b""
+        stdout = json.dumps(
+            [{"type": "system"}, {"type": "result", "result": "hi", "usage": {"input_tokens": 3}}]
+        ).encode()
 
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: Done())
     llm = ClaudeCLI(executable="claude")
     assert llm.complete("s", "p") == "hi" and llm.usage.input_tokens == 3
+
+
+def test_cli_backend_sends_newlines_unchanged(monkeypatch):
+    """Text mode would turn every newline into CRLF on Windows."""
+    echo = (
+        "import json, sys; "
+        "print(json.dumps({'result': sys.stdin.buffer.read().decode('utf-8'), 'usage': {}}))"
+    )
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, "run", lambda command, **k: run([sys.executable, "-c", echo], **k))
+    prompt = "<items>\nL1: caf\u00e9 \u00ac\nL2: two\n</items>"
+    assert ClaudeCLI(executable="claude").complete("system", prompt) == prompt

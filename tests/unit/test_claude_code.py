@@ -144,9 +144,9 @@ def hook_commands():
     return {group["hooks"][0]["command"] for groups in config["hooks"].values() for group in groups}
 
 
-@pytest.mark.parametrize("shell", [["sh", "-c"], ["pwsh", "-NoProfile", "-Command"]])
+@pytest.mark.parametrize("shell", [["sh", "-c"], ["pwsh", "-NoProfile", "-Command"], ["powershell", "-NoProfile", "-Command"]])
 def test_hook_command_runs_exactly_once(shell, tmp_path):
-    """Both shells Claude Code may use must deliver one repair and exit 0."""
+    """Every shell Claude Code may use must deliver one repair and exit 0."""
     if not shutil.which(shell[0]):
         pytest.skip(f"{shell[0]} is not installed")
     command = hook_commands().pop().replace("${CLAUDE_PLUGIN_ROOT}", ROOT.as_posix())
