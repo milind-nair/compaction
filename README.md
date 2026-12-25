@@ -56,6 +56,8 @@ environment variables):
 
 ## Python library
 
+The core runs on Python 3.9 or newer. The `api` extra, the Anthropic SDK, needs 3.10 or newer.
+
 ```bash
 pip install "compaction-guard[api] @ git+https://github.com/milind-nair/compaction"
 ```
@@ -108,6 +110,8 @@ catches losses that level 1 misses, are open questions until the benchmark has b
 - Sign-in through `CLAUDE_CODE_OAUTH_TOKEN` alone is not passed to hooks, so no
   extraction happens with it.
 - A `claude -p` session that exits can cut off the background ledger update.
+- When the plugin first runs in a session that is already very long, the first compaction
+  may be checked before the ledger has caught up with the newest turns.
 
 ## Development
 
