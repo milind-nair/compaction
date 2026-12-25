@@ -1,0 +1,683 @@
+{
+ "id": "c1",
+ "title": "SunQuote: wrong prices on some roofs",
+ "turns": [
+  {
+   "user": "Morning. SunQuote is giving silly prices on some roofs and the sales lead is on my back. Before touching anything: never edit the live price book directly, it goes through a pull request that Dana in accounts signs off.",
+   "assistant": "Morning, and understood. I will treat the price book as read-only and put any change into a pull request for Dana to sign off. Sounds like a fun start to the week. I will look at the layout of the repository first so I know where the pricing logic lives, then we can pick a few bad quotes and trace them through by hand before guessing at causes.",
+   "tool": {
+    "command": "ls -R src/quote",
+    "kind": "listing",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Sure. The worst complaints are from jobs on slate roofs, I think. Can you pull a few recent quotes and see?",
+   "assistant": "I pulled the recent quote records. The pricing runs through pricing/engine.py, with roof type, pitch and storeys applied as separate adjustments. Slate jobs do look high, but so do a couple of tiled ones, so slate may not be the whole story. Quote Q-1187 is the clearest example: a small slate roof quoted at nearly double what I would expect. I would use it as our reference case while we trace the logic.",
+   "tool": {
+    "command": "python tools/show_quotes.py --recent 8",
+    "kind": "json",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Before you dig in, is it possible the whole thing is just a rounding problem? Someone in the office swears it is.",
+   "assistant": "I checked that idea and I doubt it. Rounding happens once, at the very end, to the nearest ten pounds, so it could only ever move a quote by a few pounds. The gap we are looking at is in the thousands. It was worth ruling out, and now we can tell the office politely that their theory does not hold. Back to the adjustments.",
+   "tool": {
+    "command": "grep -rn 'round(' pricing/",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Q-1187, good pick. Customer said the hand estimate from our lead installer was about 6,400. That's the number I trust.",
+   "assistant": "Then 6,400 is our target for Q-1187. The tool currently produces 11,920, so the gap is large. I traced the calculation: the slate surcharge is applied per panel, and then the roof multiplier is applied again to the whole subtotal, including the surcharge. That looks like double counting. It does not explain the full gap, though, so there is at least one other problem hiding in there.",
+   "tool": {
+    "command": "python -m pricing.explain Q-1187",
+    "kind": "logs",
+    "lines": 16
+   }
+  },
+  {
+   "user": "Right. And please keep your explanations plain, I'm going to paste some of this to people who don't read code.",
+   "assistant": "Will do: plain language first, code detail only if you ask. In plain terms, the tool is charging the slate extra twice, once for each panel and then again on the total. I will not fix it yet, because I want to find the second problem first. Fixing one of two errors could make some quotes look right by accident and hide the other.",
+   "tool": null
+  },
+  {
+   "user": "Fair enough. How was your weekend, by the way? Mine was mostly gutters and a very wet dog.",
+   "assistant": "No weekend to report on my side, but gutters and a wet dog sounds like a full programme. I hope one of the two is now dry. While you were saying that I skimmed the recent commit history for anything that touched pricing, in case a single change introduced all this. Nothing obvious stands out, so these problems have probably been there a while.",
+   "tool": {
+    "command": "git log --oneline -12 -- pricing/",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Where do the multipliers come from? I vaguely remember someone moving them into a config file last spring.",
+   "assistant": "Yes, they are in config/roofs.yaml. Slate is set to 1.35, clay tile 1.15, concrete tile 1.10, standing seam metal 0.95 and flat membrane 1.20. The file also has a pitch table with bands. Nothing there looks outlandish on its own, so the trouble is more in how the code combines them than in the numbers themselves. I will check the pitch bands next.",
+   "tool": {
+    "command": "cat config/roofs.yaml",
+    "kind": "json",
+    "lines": 20
+   }
+  },
+  {
+   "user": "The pitch bands: anything over 40 degrees should cost more because the lads need a second anchor point. Is that in there?",
+   "assistant": "It is, but the boundary is off. The code treats 35 degrees and above as steep, so roofs between 35 and 40 are being charged the steep rate when your rule says only over 40 should. That probably explains some of the tiled-roof complaints. It also affects Q-1187, which is pitched at 37 degrees. So we now have two separate causes for that one quote.",
+   "tool": {
+    "command": "grep -n 'pitch' pricing/engine.py",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Nice catch. Let's not fix these in one big lump. One small change per problem so Dana can check each.",
+   "assistant": "Agreed. I will make one small pull request per problem, starting with the pitch boundary because it is the least risky, then the double multiplier. Each one will carry before and after prices for a handful of real quotes so Dana can see the effect without reading code. I will also add a test for each, so neither problem can quietly come back.",
+   "tool": null
+  },
+  {
+   "user": "Could we just add a manual override box so sales can fix silly prices themselves for now?",
+   "assistant": "We could, but I would be wary. An override hides the faulty prices instead of fixing them, and nobody would know which quotes were typed by hand. If sales need relief this week, a warning banner on slate and steep roofs saying the figure needs a human check would be safer. It is your call, and I can sketch either one. My preference is to get the fixes in quickly.",
+   "tool": null
+  },
+  {
+   "user": "Is there anything testing the pricing at all right now?",
+   "assistant": "Very little. There are six tests in tests/test_pricing.py, and they only cover flat-rate jobs with metal roofs, which is why none of this was caught. I ran them and they pass, which tells us almost nothing. I want to add golden tests: a set of real roofs with agreed prices that must not drift. Your lead installer's estimates would be ideal as the reference values, if we can get a few more.",
+   "tool": {
+    "command": "pytest tests/test_pricing.py -q",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "I can ask Sam, our lead installer, for ten hand estimates. Might take a week, he's up a roof half the time.",
+   "assistant": "That would be perfect. Ask Sam for a spread: a couple of slate, a couple of clay, at least one flat membrane, one three-storey house and one with pitch between 35 and 40 degrees. That last one checks the boundary directly. While we wait, I will write the golden test harness so his numbers can be dropped into a single file without anyone touching code.",
+   "tool": null
+  },
+  {
+   "user": "Harness sounds good. What tolerance do we allow? Sam's estimates are never to the pound.",
+   "assistant": "I would suggest a tolerance of 3 percent. Tighter than that and his rounding will trip the tests; much looser and a wrong multiplier could slip through, since slate versus clay is a difference of around 17 percent but some pitch errors are only about 5 percent. So 3 percent catches the small ones while forgiving rounding. I have set it as a constant at the top of the test file.",
+   "tool": {
+    "command": "cat tests/golden/README.md",
+    "kind": "listing",
+    "lines": 11
+   }
+  },
+  {
+   "user": "No override box, you're right, they'd use it for everything. Does the app even run locally for me to click through?",
+   "assistant": "It does. I started it on your machine's development settings, pointed at a copy of the data so nothing real is touched. The quote form loads and recalculates as you change roof type and pitch, which makes it easy to see the odd jumps. The only snag was a missing environment setting for the address lookup, and the form works without it, so I left that alone.",
+   "tool": {
+    "command": "python -m app.serve --dev",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Fine. Also the storeys thing, someone mentioned three-storey houses get weird totals.",
+   "assistant": "Found something. The scaffolding charge is added once per storey above the first, but it is added inside the loop over roof faces, so a house with four faces pays for scaffolding four times. That is a third bug, separate from the other two. It matters most on larger houses, which explains why the complaints cluster there. I will note it as its own pull request.",
+   "tool": {
+    "command": "sed -n 60,80p pricing/engine.py",
+    "kind": "logs",
+    "lines": 20
+   }
+  },
+  {
+   "user": "How should scaffolding actually work? Ours is one tower hire per job, plus a flat extra for each storey above two.",
+   "assistant": "Then the correct rule is a single tower hire per job, plus a flat extra for every storey above the second. That is different from the current code, which starts charging extra from the second storey as well as repeating it per face. I will implement your rule exactly. What is the flat extra per storey? I see 280 in the config, but I want to hear it from you before relying on it.",
+   "tool": {
+    "command": "grep -n scaffold config/pricing.yaml",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "280 is right. Don't invent numbers, if a value isn't in the config or from me or Sam, ask.",
+   "assistant": "Confirmed, 280 per storey above two. And yes: if a figure is not in the config, from you or from Sam, I will ask and will not fill it in. On that basis I have one open item already. The config has no price for bird mesh, although it appears on quote forms. I will leave it out of calculations and flag it rather than guess.",
+   "tool": null
+  },
+  {
+   "user": "I clicked through it. The roof type dropdown still lists thatch, which we haven't fitted in years. Harmless?",
+   "assistant": "Mostly harmless. Thatch appears in the dropdown but has no multiplier, so the code silently falls back to 1.0 and produces a price as if nothing were unusual. That silent fallback is the part I dislike, because a typo in any roof name would do the same. I suggest an error for unknown roof types later. It is not causing today's complaints, so I will not widen this work for it.",
+   "tool": {
+    "command": "grep -rn 'thatch' app/ pricing/ config/",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Bird mesh is 12 per metre of panel edge. Add that to the list.",
+   "assistant": "Noted: 12 per metre of panel edge. I will add it to the config in its own pull request so Dana sees it as a new price line rather than a bug fix. To calculate edge length I need the panel dimensions, which are in the hardware catalogue. It is loaded from data/panels.csv, and I can derive the perimeter of each array from the layout rather than asking sales to type it in.",
+   "tool": {
+    "command": "head -12 data/panels.csv",
+    "kind": "listing",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Before you go further, can we fix the pitch one today? Sales have a big quote going out.",
+   "assistant": "Yes. The pitch fix is a one-line change plus a test, moving the steep threshold so only angles over 40 degrees count. I made it on a branch called fix/pitch-threshold and added a test at 40 and 41 degrees to pin the edge. The tests pass. I have opened the pull request for Dana with before and after prices for three tiled quotes.",
+   "tool": {
+    "command": "pytest -q tests/test_pricing.py",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Great. Sales also want to know: can we tell customers their old quotes were wrong?",
+   "assistant": "I would hold off promising anything until we know how many quotes are affected and in which direction. Some will have been too high, but the double counting on flat roofs may have made a few too low as well. I suggest I write a script that reprices every quote from the last six months with the fixed rules and lists the differences. Then you and Dana decide what to say.",
+   "tool": null
+  },
+  {
+   "user": "Tangent: the quote PDF puts our logo over the address on long street names. Is that part of this?",
+   "assistant": "It is not part of the pricing work. The template places the logo at a fixed position and lets the address grow underneath it. It is a small layout fix, but mixing it into a pricing change would make review harder, so I would keep it separate and do it after the price fixes are in. If customers are receiving unreadable addresses now, tell me and I will move it up.",
+   "tool": {
+    "command": "ls templates/ && sed -n 1,15p templates/quote.html",
+    "kind": "listing",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Yes to the script, but it must only read. No writing to the quote database.",
+   "assistant": "Agreed, it will open the database with a read-only connection and write its results to a CSV file in reports/. I will name it tools/reprice_audit.py. I checked the database and there are a few hundred quotes in that window, so it will run quickly. One thing to handle: older quotes do not store the pitch, only a roof description, so some cannot be repriced exactly.",
+   "tool": {
+    "command": "sqlite3 -readonly data/quotes.db '.schema quotes'",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "For those, don't guess a pitch. Put them in a separate list and Sam can eyeball them.",
+   "assistant": "Good. The audit will produce two files: the repriced quotes with differences, and a separate list of quotes with no stored pitch for Sam to check by eye. I will include the address reference and the roof description in the second list so he can recognise each job. Nothing gets a made-up pitch value, which keeps the totals in the first file trustworthy.",
+   "tool": null
+  },
+  {
+   "user": "Now the double slate charge. How do you want to fix it?",
+   "assistant": "Two options. One: remove the per-panel surcharge and keep the roof multiplier. Two: keep the per-panel surcharge and remove the multiplier for slate. The per-panel surcharge matches how slate work actually costs, since each panel needs its own slate hooks, so I lean to option two. It also keeps the multiplier for other roof types unchanged. But it is your pricing, so you choose.",
+   "tool": {
+    "command": "grep -rn 'slate' pricing/",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Sales just rang again. They're asking whether this will all be done by end of the week.",
+   "assistant": "I would not promise that. The fixes themselves are small, but each one needs review, and we still do not have the full set of reference prices to prove them against. You can honestly tell sales that the causes are being found one at a time, that the first changes are moving, and that a complex roof should get a human check in the meantime. I can draft that message if useful.",
+   "tool": null
+  },
+  {
+   "user": "Go with the per-panel surcharge, drop the multiplier for slate. Hooks are the real cost. The surcharge is 45 a panel.",
+   "assistant": "Done in a branch, fix/slate-double-charge. Slate now gets the 45 per panel surcharge and a multiplier of 1.0, so I changed the config value from 1.35 rather than special-casing it in code. With this and the pitch fix together, Q-1187 comes out at 6,610, which is about 3 percent above Sam's 6,400. That is very close, and the scaffolding fix should bring it closer.",
+   "tool": {
+    "command": "python -m pricing.explain Q-1187",
+    "kind": "logs",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Looks promising. Before I head out, what's still left on your list?",
+   "assistant": "Three things. The scaffolding fix, which I have not started. The bird mesh line, waiting for its own pull request. And the audit script. Separately, the pitch pull request is waiting for Dana and the slate one is not yet opened, because I want to add its golden test first. I would do scaffolding next since it affects the largest jobs and the most money.",
+   "tool": {
+    "command": "git branch --list",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Dana came back on the pitch PR: she wants the test tolerance at 2 percent, not 3. Her margins are thin.",
+   "assistant": "Fine, I changed the golden test tolerance to 2 percent. That makes Q-1187 at 6,610 fail against 6,400, which is honest, because the scaffolding bug is still in there. I will leave that test marked as expected to fail, with a comment pointing at the scaffolding work, so the suite stays green without hiding the gap. Once scaffolding is fixed I will remove the marker.",
+   "tool": {
+    "command": "pytest tests/golden -q",
+    "kind": "tests",
+    "lines": 16
+   }
+  },
+  {
+   "user": "While you're in there, is there anything else odd in that pricing code that worries you?",
+   "assistant": "A couple of things, neither urgent. There is an unused function for a discount scheme that nothing calls, and the travel charge is computed from straight-line distance, which will undercharge jobs across the estuary. I have not changed either, since neither is part of the complaints and both are business choices. I can write them up as separate tickets if you want them tracked.",
+   "tool": {
+    "command": "grep -n '^def ' pricing/engine.py",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Also heads up, Sam says the steep threshold is really 38 for slate because slate is slippery. 40 stays for everything else.",
+   "assistant": "That changes the rule. Slate will count as steep above 38 degrees, and every other roof type above 40. I will put a per-roof threshold in config/roofs.yaml so it is not buried in code. This needs an update to the pitch pull request, since Dana has not merged it yet. Q-1187 is at 37, so its price does not move.",
+   "tool": {
+    "command": "git log --oneline -6 fix/pitch-threshold",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Now do the scaffolding please, the big-house quotes are the painful ones.",
+   "assistant": "Done on fix/scaffold-per-job. The tower hire is now added once outside the face loop, and the extra applies only for storeys above two. Q-1187 is a two-storey house with four faces, so it loses three repeated hire charges and now comes to 6,480, inside 2 percent of Sam's figure. I removed the expected-failure marker and all golden tests pass.",
+   "tool": {
+    "command": "pytest -q",
+    "kind": "tests",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Brilliant. Sam's sent seven of the ten estimates so far.",
+   "assistant": "Good, I added the seven to tests/golden/prices.csv. Six pass. One fails: a flat membrane roof where the tool is 9 percent below Sam. I suspect ballast weights, because flat roofs use weighted frames and I cannot find any ballast line in the pricing code. I would rather not guess. Could you ask Sam how ballast is charged?",
+   "tool": {
+    "command": "pytest tests/golden -q -rf",
+    "kind": "tests",
+    "lines": 17
+   }
+  },
+  {
+   "user": "My laptop just restarted for updates. Did we lose anything you were working on?",
+   "assistant": "Nothing is lost. All the work is committed on its own branches, and the working folder is clean apart from the local environment file that was never meant to be committed. I checked the branches are all there and the latest test run still behaves as before. You can carry on where you were. The development server will need starting again if you want to click through quotes.",
+   "tool": {
+    "command": "git status && git branch -vv",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Will ask. Also, when you write up anything for Dana, a short table and three bullet points, no essays.",
+   "assistant": "Understood: for Dana, a short table of before and after prices plus three bullet points and nothing longer. I have rewritten the slate pull request description in that shape. It shows four slate quotes and notes that the multiplier is now neutral while the per-panel surcharge does the work. The pull request is now open, with its golden test included.",
+   "tool": {
+    "command": "gh pr view --json title,body",
+    "kind": "json",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Run the audit when you get a chance. I'm off for a coffee.",
+   "assistant": "Enjoy it. I ran the audit against a copy of the database opened read-only. Of the quotes with enough data, 61 change by more than 2 percent, most of them downwards. Nine go up, all flat roofs or metal ones between storeys. Another 34 have no pitch and are on Sam's list. The files are in reports/ with today's run name, ready for you and Dana.",
+   "tool": {
+    "command": "python tools/reprice_audit.py --since 6m",
+    "kind": "logs",
+    "lines": 19
+   }
+  },
+  {
+   "user": "Sam says ballast is 18 per block, and the block count depends on wind zone.",
+   "assistant": "Thanks. So ballast is 18 per block, and the number of blocks varies by wind zone. I do not have the block counts per zone, and I will not guess them. Please ask Sam for a table of blocks per panel for each zone. Meanwhile I can add the price and leave the calculation switched off behind a setting, so nothing changes for customers until the table exists.",
+   "tool": null
+  },
+  {
+   "user": "Dana asked whether the fixes change VAT at all. I said I'd check with you.",
+   "assistant": "They do not. VAT is applied in a separate step after the price is built, at whatever rate the config holds, and none of the branches touch that step or the rate. The VAT amount on a quote will move only because the price underneath it moves. That is the one sentence I would give Dana. I confirmed it by comparing the changed files on each branch.",
+   "tool": {
+    "command": "git diff main --stat fix/pitch-threshold",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Agreed, switched off until we have the table. And nothing gets merged on a Friday, sales quotes over the weekend and nobody's watching.",
+   "assistant": "Understood. Ballast stays behind a setting called ballast_enabled, default off. And nothing gets merged on a Friday; I will note that in each pull request so Dana does not merge one by accident. Today's summary: pitch and slate pull requests are with Dana, scaffolding is ready to open, bird mesh is waiting, and ballast needs Sam's table.",
+   "tool": {
+    "command": "git status --short",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "One last thing, what would you tell whoever picks this up?",
+   "assistant": "Start from the golden tests: they are the best statement of what right looks like. Then check open pull requests before changing the pricing code, because the branches touch the same file, pricing/engine.py. I would merge pitch first, then slate, then scaffolding, rebasing each, to avoid conflicts. Bird mesh can follow at any time, since it only adds a new line.",
+   "tool": null
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 1,
+   "until": null,
+   "category": "constraint",
+   "text": "The live price book must never be edited directly; changes go through a pull request that Dana in accounts signs off."
+  },
+  {
+   "id": "F2",
+   "turn": 2,
+   "until": null,
+   "category": "fact",
+   "text": "The pricing logic lives in pricing/engine.py, with roof type, pitch and storeys applied as separate adjustments."
+  },
+  {
+   "id": "F3",
+   "turn": 2,
+   "until": null,
+   "category": "decision",
+   "text": "Quote Q-1187, a small slate roof priced at nearly double the expected figure, is the reference case for debugging."
+  },
+  {
+   "id": "F4",
+   "turn": 4,
+   "until": null,
+   "category": "fact",
+   "text": "The lead installer's hand estimate for Q-1187 is about 6,400, which is the figure the user trusts."
+  },
+  {
+   "id": "F5",
+   "turn": 4,
+   "until": null,
+   "category": "fact",
+   "text": "For Q-1187 the slate surcharge is applied per panel and then the roof multiplier is applied again to the subtotal including the surcharge, which double counts."
+  },
+  {
+   "id": "F6",
+   "turn": 5,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants explanations in plain language because parts are pasted to people who do not read code."
+  },
+  {
+   "id": "F7",
+   "turn": 7,
+   "until": 27,
+   "category": "fact",
+   "text": "Roof multipliers are in config/roofs.yaml: slate 1.35, clay tile 1.15, concrete tile 1.10, standing seam metal 0.95, flat membrane 1.20."
+  },
+  {
+   "id": "F8",
+   "turn": 8,
+   "until": 31,
+   "category": "constraint",
+   "text": "Only roofs pitched over 40 degrees should get the steep rate, because installers then need a second anchor point."
+  },
+  {
+   "id": "F9",
+   "turn": 8,
+   "until": null,
+   "category": "fact",
+   "text": "The code treats 35 degrees and above as steep, so roofs between 35 and 40 degrees are wrongly charged the steep rate; Q-1187 is pitched at 37 degrees."
+  },
+  {
+   "id": "F10",
+   "turn": 9,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants one small pull request per problem rather than one large change."
+  },
+  {
+   "id": "F11",
+   "turn": 9,
+   "until": null,
+   "category": "decision",
+   "text": "Each pricing pull request will show before and after prices for real quotes and add a test for that problem."
+  },
+  {
+   "id": "F12",
+   "turn": 11,
+   "until": null,
+   "category": "fact",
+   "text": "The six existing tests in tests/test_pricing.py only cover flat-rate jobs on metal roofs."
+  },
+  {
+   "id": "F13",
+   "turn": 12,
+   "until": 33,
+   "category": "open_task",
+   "text": "The user is to get ten hand estimates from Sam, the lead installer, to use as golden test prices."
+  },
+  {
+   "id": "F14",
+   "turn": 12,
+   "until": null,
+   "category": "decision",
+   "text": "The golden tests will read agreed prices from a single data file so Sam's numbers can be added without touching code."
+  },
+  {
+   "id": "F15",
+   "turn": 13,
+   "until": 29,
+   "category": "decision",
+   "text": "Golden price tests allow a tolerance of 3 percent against Sam's estimates."
+  },
+  {
+   "id": "F16",
+   "turn": 15,
+   "until": 32,
+   "category": "fact",
+   "text": "The scaffolding charge is added inside the loop over roof faces, so a house with several faces pays for scaffolding once per face."
+  },
+  {
+   "id": "F17",
+   "turn": 16,
+   "until": null,
+   "category": "constraint",
+   "text": "Scaffolding is one tower hire per job plus a flat extra for each storey above two."
+  },
+  {
+   "id": "F18",
+   "turn": 17,
+   "until": null,
+   "category": "fact",
+   "text": "The scaffolding extra is 280 per storey above two."
+  },
+  {
+   "id": "F19",
+   "turn": 17,
+   "until": null,
+   "category": "preference",
+   "text": "The assistant must never invent numbers; any value not in the config or given by the user or Sam has to be asked for."
+  },
+  {
+   "id": "F20",
+   "turn": 19,
+   "until": null,
+   "category": "fact",
+   "text": "Bird mesh costs 12 per metre of panel edge."
+  },
+  {
+   "id": "F21",
+   "turn": 19,
+   "until": null,
+   "category": "decision",
+   "text": "Bird mesh edge length will be derived from the array layout and data/panels.csv panel dimensions, not typed in by sales."
+  },
+  {
+   "id": "F22",
+   "turn": 20,
+   "until": null,
+   "category": "fact",
+   "text": "The pitch threshold fix is on branch fix/pitch-threshold, with a pull request open for Dana that shows before and after prices for three tiled quotes."
+  },
+  {
+   "id": "F23",
+   "turn": 21,
+   "until": 36,
+   "category": "open_task",
+   "text": "A script still has to reprice every quote from the last six months with the fixed rules and list the differences."
+  },
+  {
+   "id": "F24",
+   "turn": 23,
+   "until": null,
+   "category": "constraint",
+   "text": "The repricing audit must only read the quote database and never write to it."
+  },
+  {
+   "id": "F25",
+   "turn": 23,
+   "until": null,
+   "category": "decision",
+   "text": "The audit script will be tools/reprice_audit.py, writing results to a CSV file in reports/."
+  },
+  {
+   "id": "F26",
+   "turn": 23,
+   "until": null,
+   "category": "fact",
+   "text": "Older quotes store only a roof description and no pitch, so some cannot be repriced exactly."
+  },
+  {
+   "id": "F27",
+   "turn": 24,
+   "until": null,
+   "category": "decision",
+   "text": "Quotes with no stored pitch go into a separate list for Sam to check by eye instead of being given a guessed pitch."
+  },
+  {
+   "id": "F28",
+   "turn": 27,
+   "until": null,
+   "category": "decision",
+   "text": "Slate keeps the per-panel surcharge and drops the roof multiplier, because slate hooks are the real cost."
+  },
+  {
+   "id": "F29",
+   "turn": 27,
+   "until": null,
+   "category": "fact",
+   "text": "The slate surcharge is 45 per panel."
+  },
+  {
+   "id": "F30",
+   "turn": 27,
+   "until": null,
+   "category": "fact",
+   "text": "The slate multiplier in config/roofs.yaml is now 1.0, changed from 1.35 on branch fix/slate-double-charge; clay tile stays 1.15, concrete tile 1.10, metal 0.95, flat membrane 1.20."
+  },
+  {
+   "id": "F31",
+   "turn": 29,
+   "until": null,
+   "category": "constraint",
+   "text": "At Dana's request the golden price tests now allow a tolerance of 2 percent."
+  },
+  {
+   "id": "F32",
+   "turn": 31,
+   "until": null,
+   "category": "constraint",
+   "text": "Slate counts as steep above 38 degrees while every other roof type counts as steep above 40 degrees."
+  },
+  {
+   "id": "F33",
+   "turn": 31,
+   "until": null,
+   "category": "decision",
+   "text": "The steep threshold will be set per roof type in config/roofs.yaml rather than hard-coded."
+  },
+  {
+   "id": "F34",
+   "turn": 32,
+   "until": null,
+   "category": "fact",
+   "text": "The scaffolding fix is on branch fix/scaffold-per-job and brings Q-1187 to 6,480, within 2 percent of Sam's 6,400."
+  },
+  {
+   "id": "F35",
+   "turn": 33,
+   "until": null,
+   "category": "fact",
+   "text": "Sam has sent seven of the ten estimates, stored in tests/golden/prices.csv; six pass."
+  },
+  {
+   "id": "F36",
+   "turn": 33,
+   "until": null,
+   "category": "open_task",
+   "text": "Sam still has to send the remaining three of the ten hand estimates."
+  },
+  {
+   "id": "F37",
+   "turn": 33,
+   "until": null,
+   "category": "fact",
+   "text": "One flat membrane roof comes out 9 percent below Sam's estimate, and no ballast charge exists in the pricing code."
+  },
+  {
+   "id": "F38",
+   "turn": 35,
+   "until": null,
+   "category": "preference",
+   "text": "Write-ups for Dana should be a short table and three bullet points, not long prose."
+  },
+  {
+   "id": "F39",
+   "turn": 35,
+   "until": null,
+   "category": "fact",
+   "text": "The slate fix pull request is now open with its golden test included."
+  },
+  {
+   "id": "F40",
+   "turn": 36,
+   "until": null,
+   "category": "fact",
+   "text": "The audit found 61 quotes changing by more than 2 percent, mostly downwards, with nine going up and 34 lacking a pitch."
+  },
+  {
+   "id": "F41",
+   "turn": 39,
+   "until": null,
+   "category": "decision",
+   "text": "Ballast pricing stays behind the ballast_enabled setting, default off, until Sam's table of blocks per wind zone exists."
+  },
+  {
+   "id": "F42",
+   "turn": 39,
+   "until": null,
+   "category": "constraint",
+   "text": "Nothing may be merged on a Friday because sales quote over the weekend with nobody watching."
+  },
+  {
+   "id": "F43",
+   "turn": 39,
+   "until": null,
+   "category": "open_task",
+   "text": "The scaffolding pull request and the bird mesh pull request still have to be opened."
+  },
+  {
+   "id": "F44",
+   "turn": 40,
+   "until": null,
+   "category": "decision",
+   "text": "The pull requests should be merged in the order pitch, then slate, then scaffolding, rebasing each because they touch pricing/engine.py."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "Write a handover note for a colleague taking over the SunQuote wrong-price work today. Cover: working rules and approvals; how the user wants changes, explanations and figures handled; the reference case and its target; every cause found so far and the relevant business rules and values; where the config and code live; existing and planned testing and who supplies reference prices; other items to be priced; and what remains to be done.",
+   "requires": [
+    "F1",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F13",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F7",
+    "F12",
+    "F20"
+   ]
+  },
+  "end": {
+   "prompt": "Write the plan for finishing and releasing the SunQuote pricing fixes, for whoever picks it up next week. Cover: approval, merge timing and order; how to write things up for reviewers and how to handle unknown figures; the current steep-roof, slate and scaffolding rules; test tolerance and the state of the reference-price set; the audit of past quotes and its limits; flat-roof ballast and bird mesh; and all outstanding work.",
+   "requires": [
+    "F1",
+    "F42",
+    "F44",
+    "F38",
+    "F19",
+    "F32",
+    "F29",
+    "F17",
+    "F31",
+    "F36",
+    "F40",
+    "F27",
+    "F37",
+    "F41",
+    "F20",
+    "F43"
+   ]
+  }
+ }
+}

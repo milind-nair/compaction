@@ -1,0 +1,714 @@
+{
+ "id": "c2",
+ "title": "HaulTrack driver app: offline support",
+ "turns": [
+  {
+   "user": "Hi. We need the HaulTrack driver app to work with no signal. Drivers lose coverage in the valley depots and at rural drop sites. Where do we start?",
+   "assistant": "Hello. I would start by listing every screen that talks to the server and sorting them into what a driver must do offline and what can wait. My first guess is that proof of delivery and the day's route matter most. I will look at the project structure first, then check how the network calls are made, so we are not guessing about the current behaviour.",
+   "tool": {
+    "command": "ls app/src",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Before the code, a quick one: is offline support even realistic for a small team like ours?",
+   "assistant": "Yes, provided we keep the scope tight. Offline support gets expensive when people try to make every screen work without signal. If we pick the few actions a driver performs at the door and make those solid, it is a manageable piece of work. The sync logic is where the care goes, because mistakes there are quiet. I would rather do a little and test it hard.",
+   "tool": null
+  },
+  {
+   "user": "It's React Native. And drivers must never lose a signature, that's the legal proof of delivery. If it gets lost we eat the claim.",
+   "assistant": "Then signatures are the hard rule: a captured signature must be saved on the device before the screen says it succeeded, and kept until the server confirms receipt. I found the current flow posts the signature straight to the API and only shows an error if that fails, so a dropped connection loses it. That is the first thing I would change.",
+   "tool": {
+    "command": "grep -rn 'fetch(' app/src/screens",
+    "kind": "logs",
+    "lines": 17
+   }
+  },
+  {
+   "user": "Yikes. What would you store things in? Someone suggested AsyncStorage.",
+   "assistant": "I would not use AsyncStorage for this. It is a simple key and value store with no transactions, and large values such as signature images can hit size limits on Android. SQLite gives transactions, so a delivery record and its queued upload are saved together or not at all. My recommendation is SQLite for records and the queue, with images as files on disk and only their paths in the database.",
+   "tool": {
+    "command": "cat app/package.json",
+    "kind": "json",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Did the previous contractor leave any offline stuff lying around that we could reuse?",
+   "assistant": "I found a folder with a half-finished caching experiment. It stores server responses in memory, so everything vanishes when the app closes, which is the moment we most need it. Nothing imports it now. There is nothing worth reusing, and leaving it there may confuse whoever comes next. I suggest deleting it in a separate tidy-up so it does not muddy this work.",
+   "tool": {
+    "command": "ls -R app/src/legacy",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Go with SQLite. We're stuck on Expo for now though, we can't eject.",
+   "assistant": "That works. Expo has its own SQLite module, so nothing needs ejecting, and its file system module covers the image files. I will keep every new dependency to Expo-compatible ones. A quick check of the version in use shows the module should be available without upgrading the SDK, which is a relief, because an SDK upgrade would be a project of its own.",
+   "tool": {
+    "command": "npx expo config --type public",
+    "kind": "json",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Talk me through the queue. How does stuff actually get sent later?",
+   "assistant": "Each action, such as delivered, failed attempt or signature, becomes a row in an outbox table with a status and an attempt count. A sync worker sends rows oldest first when the connection returns, and marks them done only after the server acknowledges. Each row carries a UUID generated on the phone, so if a response is lost and we resend, the server can recognise the duplicate and ignore it.",
+   "tool": null
+  },
+  {
+   "user": "Does the app even run on your side? Last person spent a day just getting it to start.",
+   "assistant": "It runs. The first attempt failed because the local environment file was missing the API address, and after copying the example file it started cleanly. The sign-in and delivery screens load against the local server. I have written down the one missing step so it can go in the setup notes later. A day lost to that is annoying but at least the cause is small.",
+   "tool": {
+    "command": "npx expo start --offline",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Does the backend support that duplicate check? Ravi owns the API, not me.",
+   "assistant": "Not yet. I looked at the delivery endpoint and it inserts a new row every time it is called, so a resend would create a double delivery. Ravi would need to accept an Idempotency-Key header and return the original result for a repeat. That is a small change on his side but it blocks our rollout, so worth asking him early. I can draft the message.",
+   "tool": {
+    "command": "grep -n 'post(' api/routes/deliveries.js",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Draft it, keep it short and friendly. He hates long messages.",
+   "assistant": "Here is a draft: Hi Ravi, for offline mode the app may resend a delivery after a lost response. Could the deliveries endpoint accept an Idempotency-Key header and return the first result on repeats? We cannot release offline support without it. Happy to pair for half an hour. I kept it to four sentences. Change the tone as you like before sending.",
+   "tool": null
+  },
+  {
+   "user": "I tried flight mode on my own phone and got a blank white screen. Is that expected right now?",
+   "assistant": "Sadly, yes. The route screen waits for the server before drawing anything, and there is no fallback when the request fails, so you get an empty view with no message. It is a useful thing to have reproduced, because it gives us a plain before and after test. Once the data lives on the phone, the screen should draw from there and treat the network as optional.",
+   "tool": {
+    "command": "sed -n 20,38p app/src/screens/Route.js",
+    "kind": "logs",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Sent. Next, route data. Drivers need the whole day available, not just the next stop.",
+   "assistant": "Agreed. When a driver starts a shift with signal, the app should download every stop for the day, with address, notes, contact number and parcel list, into SQLite. A full day looks like about forty stops, which is tiny. Map tiles are a different matter and much larger. I would leave offline maps out of the first version and let drivers use their own navigation app, which already caches.",
+   "tool": {
+    "command": "curl -s localhost:3000/routes/today | head -20",
+    "kind": "json",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Fine, no maps. What about photos? Drivers take one when they leave a parcel on a porch.",
+   "assistant": "Photos need the same durability as signatures, but they are bigger. I suggest resizing to 1600 pixels on the long edge at capture and saving as JPEG at 70 percent quality, which keeps each one around 300 KB and still readable for a dispute. They upload after the text records, so a slow link does not hold up the status updates that dispatch cares about.",
+   "tool": {
+    "command": "grep -rn ImagePicker app/src",
+    "kind": "logs",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Could we just tell drivers to screenshot the route in the morning as a stopgap?",
+   "assistant": "For reading addresses it would work for a few days, and it costs nothing. It does not help with the real risk, which is recording deliveries without signal, and screenshots of customer details sitting in a camera roll are not something I would encourage. If you want a stopgap, a printed run sheet at the depot is tidier. The proper fix is not far enough away to justify more.",
+   "tool": null
+  },
+  {
+   "user": "Dispatch changes routes mid-day sometimes. What happens if a driver is offline when that happens?",
+   "assistant": "They will be working from a stale list until they reconnect. On reconnect the app should pull the latest route and merge it, and if a stop was removed or reassigned that the driver already delivered, their record wins and dispatch gets a flag. Nothing the driver did gets overwritten. I would also show a small banner with the time of last sync so they know how fresh the list is.",
+   "tool": null
+  },
+  {
+   "user": "Yes to all. By the way, many drivers wear gloves, so buttons need to be big.",
+   "assistant": "Noted, large touch targets then, at least 56 points high for the main actions on the delivery screen, with space between them so a gloved thumb cannot hit both delivered and failed. I will apply that to the new offline screens as I build them, and check the existing delivery screen, where two buttons currently sit quite close together.",
+   "tool": {
+    "command": "sed -n 1,18p app/src/screens/Delivery.js",
+    "kind": "logs",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Nice work so far. I'm grabbing lunch, anything you need from me before I go?",
+   "assistant": "Nothing blocking. Enjoy your lunch. While you are away I will tidy the folder structure for the offline code so the storage, queue and sync pieces each have their own home, and run the existing tests to make sure moving files has not broken an import. No behaviour changes, so there will be nothing to review beyond the moves when you get back.",
+   "tool": {
+    "command": "npx jest",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "How will we know sync is working once it's out? I don't want to find out from a customer.",
+   "assistant": "Two things. The app should report queue depth and the age of the oldest unsent item whenever it syncs, and the server should alert if a driver's oldest item is more than four hours old. And the driver should see a count of unsent items on the home screen. That way both the office and the driver notice a stuck queue early.",
+   "tool": null
+  },
+  {
+   "user": "Let's build the outbox first. Tests before the screens, please, I don't trust sync code without them.",
+   "assistant": "Sensible. I have written the outbox module in app/src/offline/outbox.js with enqueue, next and markDone, plus tests that simulate a lost response and a crash between saving and sending. I used an in-memory SQLite stand-in so they run in Jest without a phone. All nine pass. The next step is the sync worker on top of it.",
+   "tool": {
+    "command": "npx jest offline --verbose",
+    "kind": "tests",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Nice. What about retries? Don't hammer the server when 60 vans reconnect at the depot at 6pm.",
+   "assistant": "Good point, sixty vans arriving together is a real burst. I would use exponential backoff starting at 5 seconds, doubling to a ceiling of 5 minutes, with random jitter so phones spread out instead of retrying in step. A row is never dropped for failing too often; after ten attempts it is just marked as needing attention and shown to the driver.",
+   "tool": null
+  },
+  {
+   "user": "Makes sense. Also the older Android phones we issue only have 16 gigs and they're always full.",
+   "assistant": "That affects photos. I would delete the local image file once the server has confirmed it, never before, and warn the driver if free space drops under 500 MB. I also considered lowering photo quality globally to save space, but claims handling needs readable labels, so deleting after confirmation is the better lever. The database itself stays tiny.",
+   "tool": {
+    "command": "adb shell df -h /data",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Dispatch asked if they can see which vans are offline right now. Is that easy?",
+   "assistant": "Not in a precise way. A phone without signal cannot tell us it has no signal, so the server can only say when it last heard from each driver. That is still useful: a list sorted by last contact would answer most of their question. It is a dispatch dashboard change rather than an app change, so I would treat it as a separate request and keep it out of this piece of work.",
+   "tool": null
+  },
+  {
+   "user": "Claims team says photos at 1600 are too small for damaged labels. They want 2048 on the long edge.",
+   "assistant": "Changed to 2048 pixels on the long edge, keeping JPEG quality at 70 percent. Each photo will be roughly 480 KB, so with forty stops a day that is under 20 MB even if every stop has one. That is fine for storage, given we delete after confirmation. Upload time on a weak link goes up, another reason to send text records first.",
+   "tool": {
+    "command": "grep -rn 'resize' app/src/offline",
+    "kind": "logs",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Ravi replied: header's fine, he'll ship it in two weeks. He wants the key called X-Request-Id though, their gateway already logs it.",
+   "assistant": "Good news. I have renamed the header in the outbox to X-Request-Id, carrying the same phone-generated UUID, and updated the tests. His estimate means the backend lands in about two weeks, so we should not release to drivers before then. Meanwhile I can finish the sync worker and test it against a local stub that imitates the duplicate check.",
+   "tool": {
+    "command": "npx jest outbox",
+    "kind": "tests",
+    "lines": 14
+   }
+  },
+  {
+   "user": "The build just failed on my machine with something about a duplicate module. Did we break it?",
+   "assistant": "It was not our code. Two versions of the same package had been installed side by side after the last dependency change, and the bundler refused to choose. A clean reinstall from the lock file cleared it, and the app builds again. No files in the project needed editing. If it happens again, delete the installed modules folder first before assuming something is wrong with the offline work.",
+   "tool": {
+    "command": "npm ls expo-file-system",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Do we need to encrypt anything on the phone? Customer names and addresses are on there.",
+   "assistant": "I would. Phones get lost in vans. Options are encrypting the whole database or only sensitive columns; the whole-database route needs a native library that Expo Go does not include, so it means a custom development build. Column encryption with a key held in SecureStore works inside Expo today. I recommend column encryption for names, addresses, phone numbers and signatures, and purging completed routes after three days.",
+   "tool": {
+    "command": "npx expo install --check",
+    "kind": "listing",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Legal says purge after 24 hours, not three days. Only once everything's synced, obviously.",
+   "assistant": "Updated: completed routes are purged 24 hours after completion, and only when every item for that route has been confirmed by the server. If something is still queued, the data stays however old it is, because losing a signature is worse than keeping an address a bit longer. I added a test for exactly that case.",
+   "tool": {
+    "command": "npx jest purge",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "How big is this getting? I need to give my manager a rough feel without overcommitting.",
+   "assistant": "Call it moderate. The queue and sync logic are the hard part and are progressing well. The screens are more work than risk, and the unknowns sit outside the app, mainly the server changes and testing on the phones drivers actually carry. I would avoid quoting a date until the server side has landed. Saying the core is coming together and release depends on the backend is accurate.",
+   "tool": {
+    "command": "git diff --stat main",
+    "kind": "listing",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Sync worker: does it run when the app is in the background?",
+   "assistant": "Partly. Expo's background tasks can wake the app, but Android and iOS decide when, often fifteen minutes or more apart, and aggressive battery savers on some Android phones kill it entirely. So I treat background sync as a bonus. The reliable triggers are app opened, connection regained while open, and each new action. The unsent counter covers the gap by prompting the driver to open the app.",
+   "tool": {
+    "command": "grep -rn 'TaskManager' app/src",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Fair. When you show me progress, give me a checklist, not paragraphs.",
+   "assistant": "Will do, checklists from here on. Current state: outbox done; duplicate header renamed; retry backoff done; purge rule done; sync worker in progress; route download not started; delivery screen changes not started; photo capture at the new size done; encryption not started. The next item on my list is the sync worker, since the screens depend on it.",
+   "tool": {
+    "command": "git log --oneline -10",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Random question: would dark mode help drivers on early shifts?",
+   "assistant": "It might be more comfortable before dawn, but I would not fold it into this. It touches every screen's colours and would make the offline changes harder to review. There is also the opposite problem at midday, when bright sun through a windscreen favours high contrast on a light background. If drivers ask for it, it is a neat small project of its own once this has shipped.",
+   "tool": null
+  },
+  {
+   "user": "Also the drivers' union rep said no GPS tracking added as part of this. We agreed that in writing.",
+   "assistant": "Understood, this work adds no location tracking. I checked my changes and the sync reports only queue depth and item age, with no coordinates. The proof of delivery record does not gain a location field either. I will add a line in the pull request description saying so, which will help if anyone asks later.",
+   "tool": {
+    "command": "grep -rn 'Location' app/src/offline",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Any news on the sync worker, is that one finished now?",
+   "assistant": "Yes, checklist: sends oldest first; text before photos; backoff with jitter; stops on an auth error and asks the driver to log in again without discarding the queue; resumes after a crash. The auth case was a surprise: tokens last only 12 hours, so a driver offline overnight would hit it. All tests pass, 23 in total.",
+   "tool": {
+    "command": "npx jest offline",
+    "kind": "tests",
+    "lines": 19
+   }
+  },
+  {
+   "user": "Can we extend the token instead? Logging in with gloves at 6am is grim.",
+   "assistant": "That is Ravi's call since it is server side. Longer tokens make a lost phone riskier, so a refresh token stored in SecureStore would be better than simply extending the lifetime. I suggest asking him for that, but not blocking the release on it, because the queue survives a re-login anyway. I will put it on the list for after launch.",
+   "tool": null
+  },
+  {
+   "user": "Can you double-check nothing in the app logs customer addresses? Someone raised it in a meeting.",
+   "assistant": "I checked. There were two debug lines that printed the whole stop object, address included, to the console. I removed both and replaced them with the stop identifier only. The crash reporting setup does not attach request bodies, so nothing personal goes out that way either. It was a sensible thing to raise, since debug lines like that tend to linger long after the bug is gone.",
+   "tool": {
+    "command": "grep -rn 'console.log' app/src",
+    "kind": "logs",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Pilot plan: start with the Northfield depot, five drivers, two weeks. Then everyone if no lost records.",
+   "assistant": "Good shape. Five drivers at Northfield for two weeks, and the gate to a wider rollout is zero lost records. I would define how we check that: compare each day's delivered stops on the server against the drivers' run sheets. Also pick at least one driver whose route goes through the valley, so offline behaviour is actually exercised.",
+   "tool": {
+    "command": "cat docs/depots.md",
+    "kind": "listing",
+    "lines": 11
+   }
+  },
+  {
+   "user": "One of the pilot drivers says the unsent counter is confusing. He wants a plain 'waiting to send' label.",
+   "assistant": "Easy change. The home screen now shows a label reading Waiting to send followed by the number, and it disappears when the number is zero so the screen stays calm. I also added a tap on it that lists what is waiting, which helps a driver tell a stuck signature from a slow photo. Checklist: label done, tap list done, screenshots pending.",
+   "tool": {
+    "command": "npx jest HomeScreen",
+    "kind": "tests",
+    "lines": 9
+   }
+  },
+  {
+   "user": "The valley depot manager wants a demo next week. What can we safely show him?",
+   "assistant": "Show the part that is solid: put a phone in flight mode, record a delivery, take a photo, then switch signal back and watch the items send. Use test data and the local stub, not live customers. I would avoid demonstrating anything still unfinished, and tell him plainly that it is not ready for his drivers yet. A short honest demo builds more confidence than a long shaky one.",
+   "tool": {
+    "command": "npm run stub-server",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Ravi's slipped, header now lands in three weeks instead of two. So the pilot moves back.",
+   "assistant": "Noted: X-Request-Id lands in three weeks, so the pilot starts no earlier than that. The extra week is useful for the delivery screen and encryption, which are still open. I would not try a workaround such as client-side duplicate detection, since the phone cannot know whether the server saved a request whose response was lost.",
+   "tool": null
+  },
+  {
+   "user": "Is anything else still open before the pilot starts? Checklist please.",
+   "assistant": "Checklist: route download screen not finished; column encryption not started; delivery screen button sizes not applied; server alert for old items needs Ravi; a test on a real old 16 GB phone not done; a short driver guide not written. The one I worry about most is encryption, because it touches every read and write, so I would do it next.",
+   "tool": {
+    "command": "grep -rn 'TODO' app/src",
+    "kind": "logs",
+    "lines": 13
+   }
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 1,
+   "until": null,
+   "category": "fact",
+   "text": "Drivers lose signal in the valley depots and at rural drop sites."
+  },
+  {
+   "id": "F2",
+   "turn": 3,
+   "until": null,
+   "category": "constraint",
+   "text": "A captured signature must never be lost, because it is the legal proof of delivery and the firm pays the claim otherwise."
+  },
+  {
+   "id": "F3",
+   "turn": 3,
+   "until": null,
+   "category": "fact",
+   "text": "The current flow posts the signature straight to the API, so a dropped connection loses it."
+  },
+  {
+   "id": "F4",
+   "turn": 4,
+   "until": null,
+   "category": "decision",
+   "text": "AsyncStorage was rejected for offline data because it has no transactions and large values can hit size limits on Android."
+  },
+  {
+   "id": "F5",
+   "turn": 4,
+   "until": null,
+   "category": "decision",
+   "text": "Offline records and the upload queue go in SQLite, with images stored as files on disk and only their paths in the database."
+  },
+  {
+   "id": "F6",
+   "turn": 6,
+   "until": null,
+   "category": "constraint",
+   "text": "The app must stay on Expo without ejecting, so new dependencies must be Expo-compatible."
+  },
+  {
+   "id": "F7",
+   "turn": 7,
+   "until": null,
+   "category": "decision",
+   "text": "Each driver action becomes a row in an outbox table that is sent oldest first and marked done only after the server acknowledges."
+  },
+  {
+   "id": "F8",
+   "turn": 7,
+   "until": null,
+   "category": "decision",
+   "text": "Every outbox row carries a UUID generated on the phone so the server can ignore duplicate resends."
+  },
+  {
+   "id": "F9",
+   "turn": 9,
+   "until": null,
+   "category": "fact",
+   "text": "Ravi owns the API, and the delivery endpoint currently inserts a new row on every call, so a resend would create a double delivery."
+  },
+  {
+   "id": "F10",
+   "turn": 9,
+   "until": 24,
+   "category": "open_task",
+   "text": "Ravi needs to make the API accept an Idempotency-Key header and return the original result for repeats; this blocks rollout."
+  },
+  {
+   "id": "F11",
+   "turn": 10,
+   "until": null,
+   "category": "preference",
+   "text": "Messages to Ravi should be short and friendly because he dislikes long ones."
+  },
+  {
+   "id": "F12",
+   "turn": 12,
+   "until": null,
+   "category": "constraint",
+   "text": "Drivers need the whole day's route available offline, not only the next stop."
+  },
+  {
+   "id": "F13",
+   "turn": 12,
+   "until": null,
+   "category": "decision",
+   "text": "At shift start the app downloads every stop with address, notes, contact number and parcel list into SQLite."
+  },
+  {
+   "id": "F14",
+   "turn": 12,
+   "until": null,
+   "category": "decision",
+   "text": "Offline map tiles are left out of the first version; drivers use their own navigation app."
+  },
+  {
+   "id": "F15",
+   "turn": 13,
+   "until": 23,
+   "category": "decision",
+   "text": "Photos are resized to 1600 pixels on the long edge and saved as JPEG at 70 percent quality at capture."
+  },
+  {
+   "id": "F16",
+   "turn": 13,
+   "until": null,
+   "category": "decision",
+   "text": "Photos upload after the text records so a slow link does not delay status updates to dispatch."
+  },
+  {
+   "id": "F17",
+   "turn": 15,
+   "until": null,
+   "category": "decision",
+   "text": "If dispatch removes or reassigns a stop the driver already delivered offline, the driver's record wins and dispatch gets a flag."
+  },
+  {
+   "id": "F18",
+   "turn": 15,
+   "until": null,
+   "category": "decision",
+   "text": "The app shows a banner with the time of the last sync."
+  },
+  {
+   "id": "F19",
+   "turn": 16,
+   "until": null,
+   "category": "constraint",
+   "text": "Many drivers wear gloves, so buttons must be big."
+  },
+  {
+   "id": "F20",
+   "turn": 16,
+   "until": null,
+   "category": "decision",
+   "text": "Main action buttons on the delivery screen are at least 56 points high with space between delivered and failed."
+  },
+  {
+   "id": "F21",
+   "turn": 18,
+   "until": null,
+   "category": "decision",
+   "text": "The app reports queue depth and oldest unsent age, and the server alerts when a driver's oldest item is more than four hours old."
+  },
+  {
+   "id": "F22",
+   "turn": 18,
+   "until": 37,
+   "category": "decision",
+   "text": "Drivers see a count of unsent items on the home screen."
+  },
+  {
+   "id": "F23",
+   "turn": 19,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants tests written before the screens, especially for sync code."
+  },
+  {
+   "id": "F24",
+   "turn": 19,
+   "until": null,
+   "category": "fact",
+   "text": "The outbox module is in app/src/offline/outbox.js with enqueue, next and markDone, and its nine Jest tests pass."
+  },
+  {
+   "id": "F25",
+   "turn": 20,
+   "until": null,
+   "category": "decision",
+   "text": "Retries use exponential backoff from 5 seconds up to a 5 minute ceiling with random jitter."
+  },
+  {
+   "id": "F26",
+   "turn": 20,
+   "until": null,
+   "category": "decision",
+   "text": "A queued row is never dropped; after ten failed attempts it is marked as needing attention and shown to the driver."
+  },
+  {
+   "id": "F27",
+   "turn": 21,
+   "until": null,
+   "category": "constraint",
+   "text": "The issued older Android phones have only 16 GB and are usually nearly full."
+  },
+  {
+   "id": "F28",
+   "turn": 21,
+   "until": null,
+   "category": "decision",
+   "text": "Local image files are deleted only after the server confirms receipt, and the driver is warned when free space is under 500 MB."
+  },
+  {
+   "id": "F29",
+   "turn": 23,
+   "until": null,
+   "category": "constraint",
+   "text": "The claims team requires photos at 2048 pixels on the long edge because 1600 is too small for damaged labels."
+  },
+  {
+   "id": "F30",
+   "turn": 24,
+   "until": null,
+   "category": "decision",
+   "text": "The duplicate-check header is named X-Request-Id because Ravi's gateway already logs it."
+  },
+  {
+   "id": "F31",
+   "turn": 24,
+   "until": 39,
+   "category": "open_task",
+   "text": "Ravi will ship the X-Request-Id duplicate check in about two weeks, and drivers must not get the release before it."
+  },
+  {
+   "id": "F32",
+   "turn": 26,
+   "until": null,
+   "category": "decision",
+   "text": "Names, addresses, phone numbers and signatures are encrypted per column with a key held in SecureStore."
+  },
+  {
+   "id": "F33",
+   "turn": 26,
+   "until": null,
+   "category": "decision",
+   "text": "Whole-database encryption was rejected because it needs a native library that Expo Go lacks, requiring a custom development build."
+  },
+  {
+   "id": "F34",
+   "turn": 26,
+   "until": 27,
+   "category": "decision",
+   "text": "Completed routes are purged from the phone after three days."
+  },
+  {
+   "id": "F35",
+   "turn": 27,
+   "until": null,
+   "category": "constraint",
+   "text": "Legal requires completed routes to be purged after 24 hours, and only once every item for the route is synced."
+  },
+  {
+   "id": "F36",
+   "turn": 29,
+   "until": null,
+   "category": "fact",
+   "text": "Background sync is unreliable: the OS decides when tasks run, often fifteen minutes or more apart, and battery savers can kill them."
+  },
+  {
+   "id": "F37",
+   "turn": 29,
+   "until": null,
+   "category": "decision",
+   "text": "Sync is reliably triggered by app open, regained connection and each new action, with background sync treated only as a bonus."
+  },
+  {
+   "id": "F38",
+   "turn": 30,
+   "until": null,
+   "category": "preference",
+   "text": "Progress updates should be given as checklists, not paragraphs."
+  },
+  {
+   "id": "F39",
+   "turn": 32,
+   "until": null,
+   "category": "constraint",
+   "text": "No GPS or location tracking may be added as part of the offline work, as agreed in writing with the drivers' union rep."
+  },
+  {
+   "id": "F40",
+   "turn": 33,
+   "until": null,
+   "category": "fact",
+   "text": "Auth tokens last only 12 hours; on an auth error the sync worker asks the driver to log in again without discarding the queue."
+  },
+  {
+   "id": "F41",
+   "turn": 33,
+   "until": null,
+   "category": "fact",
+   "text": "The sync worker is done and all 23 offline tests pass."
+  },
+  {
+   "id": "F42",
+   "turn": 34,
+   "until": null,
+   "category": "open_task",
+   "text": "After launch, ask Ravi for a refresh token stored in SecureStore; it does not block the release."
+  },
+  {
+   "id": "F43",
+   "turn": 36,
+   "until": null,
+   "category": "decision",
+   "text": "The pilot is five drivers at the Northfield depot for two weeks, with wider rollout only if no records are lost."
+  },
+  {
+   "id": "F44",
+   "turn": 36,
+   "until": null,
+   "category": "decision",
+   "text": "Lost records are checked by comparing each day's delivered stops on the server against drivers' run sheets."
+  },
+  {
+   "id": "F45",
+   "turn": 37,
+   "until": null,
+   "category": "decision",
+   "text": "The unsent count is shown with the plain label Waiting to send, hidden when zero."
+  },
+  {
+   "id": "F46",
+   "turn": 39,
+   "until": null,
+   "category": "fact",
+   "text": "Ravi's X-Request-Id change has slipped to three weeks, so the pilot starts no earlier than that."
+  },
+  {
+   "id": "F47",
+   "turn": 39,
+   "until": null,
+   "category": "decision",
+   "text": "Client-side duplicate detection was rejected because the phone cannot know whether the server saved a request whose response was lost."
+  },
+  {
+   "id": "F48",
+   "turn": 40,
+   "until": null,
+   "category": "open_task",
+   "text": "Before the pilot, the route download screen, column encryption and delivery screen button sizes are still unfinished, with encryption to be done next."
+  },
+  {
+   "id": "F49",
+   "turn": 40,
+   "until": null,
+   "category": "open_task",
+   "text": "Before the pilot, a test on a real old 16 GB phone and a short driver guide are still to be done."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "Write a design summary of HaulTrack offline support as agreed so far, for an engineer joining today. Cover: the connectivity problem and hard requirements; platform and storage choices including what was rejected; how actions are queued and sent safely; the backend dependency, its owner and how to talk to him; route data and maps; photos; conflicts with dispatch; driver-facing usability and visibility; and monitoring.",
+   "requires": [
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F10",
+    "F11",
+    "F13",
+    "F14",
+    "F15",
+    "F17",
+    "F19",
+    "F21",
+    "F1",
+    "F16"
+   ]
+  },
+  "end": {
+   "prompt": "Write a handover for the colleague who will take HaulTrack offline support through the pilot. Cover: non-negotiable requirements including privacy and legal ones; photo and storage rules on the phones; encryption choice; retry, sync triggers and login behaviour; the duplicate-check dependency and timing; how to report progress; pilot scope and how success is judged; what the driver sees for unsent items; and everything still open, including after launch.",
+   "requires": [
+    "F2",
+    "F39",
+    "F35",
+    "F29",
+    "F28",
+    "F32",
+    "F37",
+    "F40",
+    "F30",
+    "F46",
+    "F38",
+    "F43",
+    "F44",
+    "F45",
+    "F48",
+    "F49",
+    "F42"
+   ]
+  }
+ }
+}

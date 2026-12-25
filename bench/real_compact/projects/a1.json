@@ -1,0 +1,735 @@
+{
+ "id": "a1",
+ "title": "Mobile banking app: replacing the push notification service",
+ "turns": [
+  {
+   "user": "Morning. We're finally ripping out the old push relay, pushgate, and moving the banking app to our new service, Courier. Before anything, please never edit files under vendor/ directly. Can you get oriented?",
+   "assistant": "Happy to, and noted: I will not edit anything under vendor/ directly. I listed the repo root first. There are separate ios, android and server folders, plus a notify package that appears to wrap every call to pushgate. That wrapper is good news, because we can swap the transport in one place instead of chasing call sites. Next I'll read the notify package and count who depends on it.",
+   "tool": {
+    "command": "ls -R server/notify",
+    "kind": "listing",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Sounds good. For context, the reason we're leaving pushgate is that it silently drops messages when its queue fills. We found out from angry customers, which was not a fun week.",
+   "assistant": "Ouch, that is the worst way to learn about it. So the replacement has to make loss visible, not just rarer. I grepped for callers of the notify package and found seven, mostly transaction alerts, login warnings and statement reminders. One of them, the fraud alert path, calls the relay client directly and skips the wrapper. That one needs separate handling, otherwise it would keep talking to pushgate after we think we've moved.",
+   "tool": {
+    "command": "grep -rn 'notify\\.' server --include=*.kt",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Yes, fraud alerts are special. Hard rule from compliance: a push body must never contain an account number or a balance. Keep that in mind for anything you write.",
+   "assistant": "Understood. No account numbers and no balances in any push body. That affects more than new code: I checked the existing templates and the low-balance warning currently interpolates the balance into the text, so it breaks the rule today. I'd rewrite it to say the balance is below your threshold and ask the user to open the app. I'll list it as something to fix before cutover rather than change it silently now.",
+   "tool": {
+    "command": "cat server/notify/templates.yaml",
+    "kind": "json",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Good catch. How do you want to do the switch? My instinct is to just flip everything over on a Sunday night and be done with it.",
+   "assistant": "I'd push back a little on a single flip. If Courier misbehaves we would lose fraud and login alerts for everyone at once. The alternative is a feature flag per notification category, so we move statement reminders first, watch them, and leave fraud alerts for last. It costs a bit more code in the wrapper, but rollback becomes a config change. A dual-send phase is another option, though customers would see duplicates unless the app dedupes.",
+   "tool": null
+  },
+  {
+   "user": "Fine, you've convinced me. Flags it is. And no dual-send to real devices, support would get buried in duplicate complaints.",
+   "assistant": "Agreed, so dual-send to devices is out. We can still do a shadow mode where Courier accepts the request, validates it and logs what it would have sent without delivering. That gives us comparison data with zero customer impact. I looked at the existing flag file and the naming convention is dotted lowercase, so I'd call them push.courier.<category>. I'll sketch the wrapper change so each category reads its own flag at send time.",
+   "tool": {
+    "command": "cat config/flags.yaml",
+    "kind": "json",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Shadow mode sounds right. When you write code, small commits please, one concern each. I review on my phone half the time.",
+   "assistant": "Small, single-concern commits, got it. First one only introduces a Transport interface in the notify package, with the current pushgate client behind it and no behaviour change. Second adds the Courier client, third adds the flags. I ran the server tests before touching anything so we have a baseline; they pass apart from one notify test that is flaky around midnight because it compares dates in local time. Not ours, but worth knowing.",
+   "tool": {
+    "command": "./gradlew :server:notify:test",
+    "kind": "tests",
+    "lines": 16
+   }
+  },
+  {
+   "user": "Ha, that test has haunted us for months. What does Courier need on the auth side? I never read the docs properly.",
+   "assistant": "Courier uses short-lived service tokens instead of the static key pushgate takes. The client asks the internal auth endpoint for a token that lasts 15 minutes, so we should cache it and refresh a couple of minutes early. If we fetched one per message, fraud bursts would hammer auth. I'd refresh at 13 minutes and retry once on a 401. The secret for requesting tokens belongs in the vault, never in the flags file.",
+   "tool": {
+    "command": "cat docs/courier/auth.md",
+    "kind": "listing",
+    "lines": 17
+   }
+  },
+  {
+   "user": "Right. The vault path for it is secret/banking/courier, ops created it last week. Also the Courier team told me their rate limit for us is 200 requests per second.",
+   "assistant": "Thanks, I'll read the credential from secret/banking/courier at startup. The 200 requests per second limit matters more than it sounds. Our monthly statement job currently fires everything in one loop, and from the logs it peaked well above that. We'd need a client-side limiter, and fraud alerts should not queue behind statement reminders. I'd give the limiter two lanes so urgent categories always go first.",
+   "tool": {
+    "command": "grep -n 'rate' logs/notify-statement-run.log",
+    "kind": "logs",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Two lanes, nice. What about retries? pushgate's client retries forever and I suspect that's part of why its queue filled.",
+   "assistant": "Very likely. Unbounded retries turn a brief outage into a backlog that never drains. I'd cap at three attempts with exponential backoff and jitter, and after that write the message to a dead-letter table so somebody can see it. For fraud alerts, a failed push should also fall back to SMS, since a late push is nearly useless there. Statement reminders can just expire. I checked the client code and it has no cap at all.",
+   "tool": {
+    "command": "sed -n '40,70p' server/notify/PushgateClient.kt",
+    "kind": "listing",
+    "lines": 20
+   }
+  },
+  {
+   "user": "SMS fallback is a must, yes. Product also wants statement reminders to expire after 24 hours, nobody needs a two day old one.",
+   "assistant": "Makes sense. I'll set a 24 hour time-to-live on statement reminders when we hand them to Courier, so the gateways discard them instead of delivering late. Fraud alerts are the opposite case: short time-to-live, but with the SMS fallback behind it. Each category should declare its own expiry in one table in the wrapper, so nobody has to hunt through call sites later. I'll put that table next to the flags.",
+   "tool": null
+  },
+  {
+   "user": "Now the apps. iOS device tokens are stored in the devices table but I have no idea what format pushgate expects versus Courier.",
+   "assistant": "I looked at the schema and a sample of rows. The devices table stores the raw platform token plus a pushgate alias, and everything sends to the alias. Courier takes raw tokens, so we don't need to re-register anyone, which is a relief. The catch is about old rows: some have an alias but an empty raw token, probably from the very first app release. Those users would silently stop getting pushes. I'll count them.",
+   "tool": {
+    "command": "psql -c '\\d devices'",
+    "kind": "listing",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Please count them. And don't run anything that writes against the production database, read replica only. I mean it.",
+   "assistant": "Understood: read replica only, no writes against production. The count on the replica shows about 4,100 devices with an alias and no raw token, all registered by app versions below 3.2. Options are to ask those users to update, to keep pushgate alive for them, or to re-capture tokens the next time they open the app. The last one is cheapest and needs only a small change in the login flow. I'd do that.",
+   "tool": {
+    "command": "psql -h replica -c 'select app_version, count(*) from devices where raw_token is null group by 1'",
+    "kind": "logs",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Re-capture on next open works. Let's do that. No clever heroics please, just keep it boring.",
+   "assistant": "Boring it is. On next app open, if the server reports the raw token is missing, the client sends it along with the usual session refresh. I'll add a needs_token flag to the refresh response so older apps ignore it safely. The migration for that column is small, and I'll write it but not apply it. Anyone who never opens the app again stays on the old path until pushgate is switched off, which we should mention to support.",
+   "tool": null
+  },
+  {
+   "user": "Can you check the Android side? I remember something weird about notification channels and people muting things.",
+   "assistant": "You remember correctly. Android has a single channel called general, so anyone who muted marketing noise also muted fraud alerts. This migration is a natural moment to split into security, transactions and reminders. The downside is that new channels start with default settings, so someone who muted general would hear from reminders again. I think security alerts being audible is worth that. I'd keep the old channel id around until the next release removes it.",
+   "tool": {
+    "command": "grep -rn 'NotificationChannel' android/app/src",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Do it: split into security, transactions and reminders. Marketing stays out of this project entirely, that belongs to the growth team.",
+   "assistant": "Done in the plan: three channels, security, transactions and reminders, and marketing sends are out of scope. There is one marketing caller in the notify package, the referral nudge, so I'll leave it pointing at pushgate and flag it for the growth team, because pushgate cannot be decommissioned while it still calls it. I'd rather they learn that now than the week we plan to turn it off.",
+   "tool": {
+    "command": "grep -rn 'referral' server/notify",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Good. Side note, the coffee machine on our floor died and morale is collapsing. Anyway, where are we on the Transport interface?",
+   "assistant": "Condolences to the floor. The interface commit is ready: a send method that takes a message with category, user id, title, body and expiry, and returns either accepted with a message id or a typed failure. pushgate sits behind it unchanged and tests still pass apart from the midnight one. I deliberately left device tokens out of the signature, since the transport should look them up itself. Next commit is the Courier client with token caching.",
+   "tool": {
+    "command": "git diff --stat HEAD~1",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Nice. When you summarise status to me, lead with what's blocked. I don't want to dig for it.",
+   "assistant": "Will do: status updates start with blockers. In that spirit, one thing is blocked already: the Courier client can't be tested end to end because the staging environment returns 403 for our service. Everything else moves. Token fetching works, the send call is rejected. My guess is our service name isn't on Courier's staging allow list. That's something only their team can change, so I'd ask them today.",
+   "tool": {
+    "command": "curl -si https://courier.staging.internal/v1/send -d @fixtures/send.json",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "I'll message them. The service name we registered is bank-notify, in case they ask. Meanwhile can you keep going against a fake?",
+   "assistant": "Yes. I'll write a fake Courier server in the test folder that accepts the same request shape, can be told to return 429 or 500, and records what it received. That also lets us test retry, backoff and the SMS fallback deterministically, which real staging can't do well anyway. I'll note that the registered name is bank-notify so the client sends exactly that. The fake is test code only and won't ship in the artifact.",
+   "tool": null
+  },
+  {
+   "user": "How does the app know a push arrived? Our old dashboard showed delivery rates and the ops people will ask.",
+   "assistant": "pushgate reported only that it accepted a message, so that dashboard overstated delivery. Courier offers delivery receipts by webhook, which is much better but means we need an endpoint that verifies their signature and records status by message id. I'd add a small table keyed on message id and keep rows for 30 days. Without the signature check anyone inside the network could forge delivered statuses. I'll put the webhook after the send path works.",
+   "tool": {
+    "command": "cat docs/courier/receipts.md",
+    "kind": "listing",
+    "lines": 16
+   }
+  },
+  {
+   "user": "Keep receipts for 90 days, not 30. Audit asked for that on the old system and they'll ask again.",
+   "assistant": "Changed to 90 days. I'll add a nightly purge for older rows and put the retention figure in config so audit can see it without reading code. Storage is not a concern at our volume; a row is tiny. One thing to watch: the receipt table should hold the message id, category and status, not the message body, so we aren't keeping customer notification text around for three months for no reason.",
+   "tool": {
+    "command": "wc -l server/db/migrations/*.sql",
+    "kind": "listing",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Courier team replied: allow list is fixed. They also want an idempotency key on every send. Can you wire that in?",
+   "assistant": "Good news on staging, I just retried and the send now goes through. For the key, I'll derive it from the event id plus the category, so a retry of the same event reuses it and Courier can discard the duplicate. A random key per attempt would defeat the point. Fraud alerts that fall back to SMS keep the same event id, which also helps support trace one incident across both channels.",
+   "tool": {
+    "command": "curl -si https://courier.staging.internal/v1/send -d @fixtures/send.json",
+    "kind": "logs",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Great. What's the shape of the response when they reject a token as dead?",
+   "assistant": "Courier returns a specific unregistered code for dead tokens, distinct from a temporary failure. We should not retry those; instead mark the device row inactive so we stop sending to it. pushgate hid this completely, which is probably why the devices table has so many stale entries. I'd treat unregistered as final, count it in metrics, and let the next app login register a fresh token. I tried it in staging with a made-up token.",
+   "tool": {
+    "command": "curl -si https://courier.staging.internal/v1/send -d @fixtures/dead-token.json",
+    "kind": "json",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Makes sense. Let's talk deep links. Tapping a transaction alert should open that transaction, and right now it just opens the home screen.",
+   "assistant": "I traced this. The old payload carries a screen name that the apps ignore since a refactor. We can send a link field in the data payload, something like bank://transaction/<id>. Because of your compliance rule, the id must be the internal transaction id and never anything derived from the account number. The app also has to require authentication before showing the screen, so a tap on a locked phone doesn't jump past login.",
+   "tool": {
+    "command": "grep -rn 'screenName' android/app/src ios/App",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Agreed. For iOS, use the existing coordinator for routing, don't add a new routing library. We've been burned.",
+   "assistant": "Sure, no new routing library on iOS. The existing AppCoordinator already has a showTransaction method that the in-app list uses, so the notification handler only needs to parse the link and call it after the auth gate. Android has an equivalent nav graph action. I'd keep parsing in one small function on each platform with unit tests, because malformed links are exactly the sort of thing that crashes on launch.",
+   "tool": {
+    "command": "grep -n 'func show' ios/App/AppCoordinator.swift",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Quick one: what's our minimum iOS version again? Wondering about the notification service extension.",
+   "assistant": "The project file targets iOS 15, so a notification service extension is available. We could use it to decrypt or enrich content, but since push bodies may not carry sensitive data there's little to enrich. It would add a second target to sign and release. I'd skip it for this project and revisit if product wants rich images. That keeps the iOS change to token handling, deep links and nothing else.",
+   "tool": {
+    "command": "grep -n 'DEPLOYMENT_TARGET' ios/App.xcodeproj/project.pbxproj",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Skip it, fine. Timeline check: the mobile release train cuts every other Thursday and the security team needs to review anything touching auth.",
+   "assistant": "Two constraints for the plan then. App changes must catch an every-other-Thursday cut, so token re-capture, channels and deep links should land together to avoid waiting two cycles. And the webhook endpoint and token caching both touch auth, so they go to the security team for review. I'd send that request early with a short design note, since their queue is usually the long pole. I can draft it.",
+   "tool": null
+  },
+  {
+   "user": "Please draft it later. Also I changed my mind on flag order: move login warnings first, statement reminders second. Login warnings are low volume and we'll notice problems faster.",
+   "assistant": "Reasonable. New order: login warnings first, statement reminders second, and fraud alerts still last. Login warnings are a few hundred a day, which is small enough to check by hand against receipts. One caution: they are security messages, so I'd give them the same SMS fallback as fraud alerts during their trial window. If you'd rather not pay for the texts, we should at least alert on any dead-lettered login warning.",
+   "tool": {
+    "command": "grep -c 'category=login' logs/notify-daily.log",
+    "kind": "logs",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Alert on dead letters, no SMS for logins. Who gets paged?",
+   "assistant": "Then no SMS for login warnings, and a dead-lettered one raises an alert. I looked at the alert rules: notification problems currently go to the platform on-call channel, not a page. For security categories I'd page on any dead letter, and for reminders just a daily summary, otherwise people will mute it within a week. The rule belongs beside the other notify alerts, and I'll include a runbook link explaining how to replay.",
+   "tool": {
+    "command": "cat ops/alerts/notify.yaml",
+    "kind": "json",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Heads up, Courier just told us the limit is now 500 per second for us, they upgraded our tier.",
+   "assistant": "Nice, that takes a lot of pressure off the monthly statement run. I'll set the limiter to 500 per second in config rather than a constant, so the next change is not a deploy of code. I'd still keep the two lanes, since a burst of reminders could delay a fraud alert even with more headroom. I'll also update the load test to push just past the new number and confirm we back off cleanly on 429.",
+   "tool": {
+    "command": "cat config/notify.yaml",
+    "kind": "json",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Run the load test when you can. Against the fake only, I don't want to get us throttled in staging.",
+   "assistant": "Ran it against the fake only. At 600 per second the limiter held us at 500 and the urgent lane stayed under 40 milliseconds of queueing. One problem surfaced: on a 429 the client honoured backoff but ignored the Retry-After value, so it retried too early and burned attempts. I'll fix it to wait for whatever Retry-After says, capped at 30 seconds, so a bad header can't stall the lane.",
+   "tool": {
+    "command": "./gradlew :server:notify:loadTest -Ptarget=fake",
+    "kind": "tests",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Fix looks right. Separately, the legal folks want a user setting to turn off reminders. Security alerts can't be turned off.",
+   "assistant": "I'll add a reminders toggle to the notification settings screen and have the server respect it, because checking only on the client would still send and count the message. Security alerts get no toggle at all. There is already a preferences table with a column for marketing opt-out, so a reminders column fits beside it. This adds app work, so it should join the same release cut as the other mobile changes if we can manage it.",
+   "tool": {
+    "command": "psql -h replica -c '\\d user_preferences'",
+    "kind": "listing",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Update on staging receipts: are they arriving? I'd like to see it work before we call the webhook done.",
+   "assistant": "Some are. Accepted and delivered events arrive and the signature verifies. Failed events don't show up at all for the dead-token case, only the synchronous unregistered response. Either Courier never emits them or our endpoint rejects them. I found one 400 in our logs where the payload has an extra reason field our parser refuses. I'll loosen the parser to ignore unknown fields, which we should do anyway, then retest.",
+   "tool": {
+    "command": "grep ' 400 ' logs/webhook-staging.log",
+    "kind": "logs",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Ignore unknown fields, yes. By the way write comments only where the why isn't obvious, the last reviewer complained about noise.",
+   "assistant": "Agreed, I'll comment only where the reason isn't obvious from the code. The parser now ignores unknown fields and the failed event is recorded. I added one comment there explaining that Courier adds fields without bumping a version, because that is exactly the kind of why someone would otherwise undo. Tests cover accepted, delivered, failed and a bad signature. The signature test uses a generated throwaway key, not anything from the vault.",
+   "tool": {
+    "command": "./gradlew :server:notify:test --tests '*Receipt*'",
+    "kind": "tests",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Where does the retention purge run? We had a cron box that everyone forgot about.",
+   "assistant": "Let's not revive that. The service already has a scheduled-task runner inside the app that other cleanups use, so the purge can be one more task there, running nightly at 03:00. It deletes receipts older than 90 days in batches to avoid long locks. I'd log the number removed each night so someone notices if it silently stops. The dead-letter table should not be purged automatically until we know the replay process works.",
+   "tool": {
+    "command": "grep -rn '@Scheduled' server --include=*.kt",
+    "kind": "listing",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Speaking of replay, how would ops actually do it? Don't build a UI.",
+   "assistant": "No UI. A small command line task is enough: it takes a category and time window, lists matching dead letters, and resends them only with an explicit confirm flag. It reuses the original idempotency key so a message that did get through is not delivered twice. Expired messages are skipped, since replaying yesterday's reminder helps nobody. I'd document it in the runbook the alert links to. That is still to be written.",
+   "tool": null
+  },
+  {
+   "user": "Fine. Product moved the target: they want login warnings live in production before the end of the quarter, everything else can follow.",
+   "assistant": "Then login warnings are the only hard deadline. The critical path for them is short: Courier client, flag, dead-letter alerting and the replay command. They don't need the app changes, since re-capture only affects the old devices and those can stay on pushgate meanwhile. That means the security review of token caching is the main risk to the date, so I'd send that note first thing.",
+   "tool": null
+  },
+  {
+   "user": "One more: the fraud team says SMS fallback must trigger if there's no delivery receipt within 60 seconds, not only when the send fails.",
+   "assistant": "That's a meaningful change. A send accepted by Courier can still never reach the phone, so the fallback needs a timer keyed on message id: if no delivered receipt within 60 seconds, send the SMS. It makes the webhook a hard dependency for fraud alerts, so webhook downtime would cause extra texts, which is the safer failure. It also means fraud alerts can't move until receipts are proven reliable in staging.",
+   "tool": {
+    "command": "grep -rn 'sendSms' server --include=*.kt",
+    "kind": "listing",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Audit came back. Receipts retention is now 180 days, not 90. Can you change it?",
+   "assistant": "Changed. The retention value in config is now 180 days and the nightly purge reads it from there, so no code change beyond the number. I updated the test that seeds old rows to use the new boundary and it passes. Table size roughly doubles from our earlier estimate, still trivial. I also added the figure to the design note so security and audit see the same number.",
+   "tool": {
+    "command": "git diff config/notify.yaml",
+    "kind": "json",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Before I forget, when you open PRs, request review from the platform team, not me directly. I'm on leave next week.",
+   "assistant": "Will do: review requests go to the platform team. Since you're away, I'd like the state written down. Blockers first: security review not yet sent, and replay command not written. The Retry-After fix is committed and tested against the fake. The Courier client is behind flags that are all off, so merging it changes nothing in production. Do you want me to split the webhook into its own pull request? It's the part security will read closely.",
+   "tool": {
+    "command": "git log --oneline main..HEAD",
+    "kind": "listing",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Yes, separate PR for the webhook. And don't enable any flag in production while I'm gone, that's my call when I'm back.",
+   "assistant": "Understood. The webhook gets its own pull request and no production flag gets enabled while you're away. I'll keep working on the replay command, the runbook and the security note, and leave the low-balance template rewrite as a separate small commit. If the platform team asks to turn something on, I'll point them to you. Enjoy the leave, and I hope the coffee machine is fixed by the time you're back.",
+   "tool": null
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 1,
+   "until": null,
+   "category": "constraint",
+   "text": "Files under vendor/ must never be edited directly."
+  },
+  {
+   "id": "F2",
+   "turn": 2,
+   "until": null,
+   "category": "fact",
+   "text": "The team is leaving pushgate because it silently drops messages when its queue fills."
+  },
+  {
+   "id": "F3",
+   "turn": 2,
+   "until": null,
+   "category": "fact",
+   "text": "The fraud alert path calls the pushgate relay client directly and bypasses the notify wrapper."
+  },
+  {
+   "id": "F4",
+   "turn": 3,
+   "until": null,
+   "category": "constraint",
+   "text": "A push notification body must never contain an account number or a balance."
+  },
+  {
+   "id": "F5",
+   "turn": 3,
+   "until": null,
+   "category": "open_task",
+   "text": "The low-balance warning template puts the balance in the push text and must be rewritten before cutover."
+  },
+  {
+   "id": "F6",
+   "turn": 4,
+   "until": 27,
+   "category": "decision",
+   "text": "Migration goes category by category behind feature flags, starting with statement reminders and leaving fraud alerts for last, rather than one big switch."
+  },
+  {
+   "id": "F7",
+   "turn": 5,
+   "until": null,
+   "category": "decision",
+   "text": "No dual-send to real devices, because duplicate notifications would bury support in complaints."
+  },
+  {
+   "id": "F8",
+   "turn": 5,
+   "until": null,
+   "category": "decision",
+   "text": "Per-category flags are named push.courier.<category>."
+  },
+  {
+   "id": "F9",
+   "turn": 6,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants small commits with one concern each."
+  },
+  {
+   "id": "F10",
+   "turn": 7,
+   "until": null,
+   "category": "fact",
+   "text": "Courier authenticates with service tokens that last 15 minutes; the client should cache them, refresh at 13 minutes and retry once on a 401."
+  },
+  {
+   "id": "F11",
+   "turn": 8,
+   "until": null,
+   "category": "fact",
+   "text": "The Courier credential is stored in the vault at secret/banking/courier."
+  },
+  {
+   "id": "F12",
+   "turn": 8,
+   "until": 29,
+   "category": "constraint",
+   "text": "Courier rate-limits this team to 200 requests per second."
+  },
+  {
+   "id": "F13",
+   "turn": 8,
+   "until": null,
+   "category": "decision",
+   "text": "The client-side rate limiter has two lanes so fraud and other urgent alerts never queue behind statement reminders."
+  },
+  {
+   "id": "F14",
+   "turn": 9,
+   "until": null,
+   "category": "decision",
+   "text": "Sends are retried at most three times with exponential backoff and jitter, then written to a dead-letter table."
+  },
+  {
+   "id": "F15",
+   "turn": 9,
+   "until": 37,
+   "category": "decision",
+   "text": "A fraud alert whose push fails falls back to SMS."
+  },
+  {
+   "id": "F16",
+   "turn": 10,
+   "until": null,
+   "category": "constraint",
+   "text": "Statement reminders must expire after 24 hours."
+  },
+  {
+   "id": "F17",
+   "turn": 12,
+   "until": null,
+   "category": "constraint",
+   "text": "Only the read replica may be queried; nothing that writes may be run against the production database."
+  },
+  {
+   "id": "F18",
+   "turn": 12,
+   "until": null,
+   "category": "fact",
+   "text": "About 4,100 devices have a pushgate alias but no raw token, all registered by app versions below 3.2."
+  },
+  {
+   "id": "F19",
+   "turn": 13,
+   "until": null,
+   "category": "decision",
+   "text": "Missing raw tokens are re-captured the next time the user opens the app."
+  },
+  {
+   "id": "F20",
+   "turn": 13,
+   "until": null,
+   "category": "open_task",
+   "text": "Support needs to be told that users who never reopen the app will stop getting pushes once pushgate is switched off."
+  },
+  {
+   "id": "F21",
+   "turn": 15,
+   "until": null,
+   "category": "decision",
+   "text": "Android splits into three notification channels: security, transactions and reminders."
+  },
+  {
+   "id": "F22",
+   "turn": 15,
+   "until": null,
+   "category": "constraint",
+   "text": "Marketing notifications are out of scope and belong to the growth team."
+  },
+  {
+   "id": "F23",
+   "turn": 15,
+   "until": null,
+   "category": "open_task",
+   "text": "The referral nudge still calls pushgate, so the growth team must be told before pushgate can be decommissioned."
+  },
+  {
+   "id": "F24",
+   "turn": 17,
+   "until": null,
+   "category": "preference",
+   "text": "Status summaries should lead with what is blocked."
+  },
+  {
+   "id": "F25",
+   "turn": 17,
+   "until": null,
+   "category": "fact",
+   "text": "Courier staging returns 403 on send, probably because the team's service name is not on Courier's staging allow list."
+  },
+  {
+   "id": "F26",
+   "turn": 18,
+   "until": null,
+   "category": "fact",
+   "text": "The service name registered with Courier is bank-notify."
+  },
+  {
+   "id": "F27",
+   "turn": 19,
+   "until": null,
+   "category": "open_task",
+   "text": "A webhook endpoint for Courier delivery receipts is still to be built, verifying Courier's signature and recording status by message id."
+  },
+  {
+   "id": "F28",
+   "turn": 20,
+   "until": 38,
+   "category": "constraint",
+   "text": "Delivery receipts are retained for 90 days because audit requires it."
+  },
+  {
+   "id": "F29",
+   "turn": 21,
+   "until": null,
+   "category": "decision",
+   "text": "The idempotency key sent to Courier is derived from the event id plus the category."
+  },
+  {
+   "id": "F30",
+   "turn": 22,
+   "until": null,
+   "category": "decision",
+   "text": "Sends rejected as unregistered are not retried; the device row is marked inactive."
+  },
+  {
+   "id": "F31",
+   "turn": 23,
+   "until": null,
+   "category": "decision",
+   "text": "Transaction alerts carry a deep link like bank://transaction/<id> using the internal transaction id."
+  },
+  {
+   "id": "F32",
+   "turn": 24,
+   "until": null,
+   "category": "constraint",
+   "text": "iOS notification routing must use the existing coordinator, with no new routing library."
+  },
+  {
+   "id": "F33",
+   "turn": 26,
+   "until": null,
+   "category": "fact",
+   "text": "The mobile release train cuts every other Thursday."
+  },
+  {
+   "id": "F34",
+   "turn": 26,
+   "until": null,
+   "category": "constraint",
+   "text": "Anything touching auth needs a security team review."
+  },
+  {
+   "id": "F35",
+   "turn": 26,
+   "until": null,
+   "category": "open_task",
+   "text": "A design note requesting security review of the webhook endpoint and token caching still needs to be drafted and sent."
+  },
+  {
+   "id": "F36",
+   "turn": 27,
+   "until": null,
+   "category": "decision",
+   "text": "The rollout order is now login warnings first, statement reminders second, and fraud alerts last, because login warnings are low volume and problems show faster."
+  },
+  {
+   "id": "F37",
+   "turn": 28,
+   "until": null,
+   "category": "decision",
+   "text": "Login warnings get no SMS fallback; a dead-lettered one raises an alert instead."
+  },
+  {
+   "id": "F38",
+   "turn": 28,
+   "until": null,
+   "category": "decision",
+   "text": "Dead letters in security categories page on-call, while reminder dead letters only produce a daily summary."
+  },
+  {
+   "id": "F39",
+   "turn": 29,
+   "until": null,
+   "category": "constraint",
+   "text": "Courier's rate limit for this team is now 500 requests per second, and the limiter value is kept in config."
+  },
+  {
+   "id": "F40",
+   "turn": 30,
+   "until": null,
+   "category": "constraint",
+   "text": "Load tests run against the fake Courier only, not staging."
+  },
+  {
+   "id": "F41",
+   "turn": 30,
+   "until": 39,
+   "category": "open_task",
+   "text": "The client ignores Retry-After on 429 and must be fixed to wait for it, capped at 30 seconds."
+  },
+  {
+   "id": "F42",
+   "turn": 31,
+   "until": null,
+   "category": "constraint",
+   "text": "Users must be able to turn off reminders, but security alerts cannot be turned off."
+  },
+  {
+   "id": "F43",
+   "turn": 33,
+   "until": null,
+   "category": "preference",
+   "text": "Code comments should be written only where the reason is not obvious."
+  },
+  {
+   "id": "F44",
+   "turn": 34,
+   "until": null,
+   "category": "decision",
+   "text": "The receipt purge runs nightly at 03:00 in the service's own scheduled-task runner, not on the old cron box, deleting in batches."
+  },
+  {
+   "id": "F45",
+   "turn": 35,
+   "until": null,
+   "category": "open_task",
+   "text": "A command line replay task that needs an explicit confirm flag, reuses the original idempotency key and skips expired messages, plus its runbook, is still to be written."
+  },
+  {
+   "id": "F46",
+   "turn": 36,
+   "until": null,
+   "category": "constraint",
+   "text": "Login warnings must be live in production before the end of the quarter; other categories can follow."
+  },
+  {
+   "id": "F47",
+   "turn": 37,
+   "until": null,
+   "category": "decision",
+   "text": "SMS fallback for fraud alerts triggers when no delivery receipt arrives within 60 seconds, as well as when the send fails."
+  },
+  {
+   "id": "F48",
+   "turn": 38,
+   "until": null,
+   "category": "constraint",
+   "text": "Delivery receipts are now retained for 180 days."
+  },
+  {
+   "id": "F49",
+   "turn": 39,
+   "until": null,
+   "category": "preference",
+   "text": "Pull requests should request review from the platform team, not the user directly."
+  },
+  {
+   "id": "F50",
+   "turn": 40,
+   "until": null,
+   "category": "constraint",
+   "text": "No production flag may be enabled while the user is away; that is the user's call on return."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "I'm taking over the Courier migration for the banking app from today. Write me a handover plan covering: why we're moving; how the cutover is staged and flagged; rules on notification content, data and database access; Courier limits, service identity and credentials; retry, failure and fraud handling; expiry and receipt retention; device token gaps; Android channels and scope; outstanding work and blockers; and how you want status and commits handled.",
+   "requires": [
+    "F2",
+    "F4",
+    "F6",
+    "F7",
+    "F9",
+    "F12",
+    "F14",
+    "F15",
+    "F16",
+    "F17",
+    "F18",
+    "F19",
+    "F21",
+    "F22",
+    "F24",
+    "F26",
+    "F28",
+    "F23"
+   ]
+  },
+  "end": {
+   "prompt": "Write the handover note for whoever covers the Courier banking app migration next week. Cover: the rollout order and deadline; what may and may not be switched on; rate limit; fraud fallback and login failure handling; receipts, retention and purge; dead letters, alerting and replay; deep links and iOS constraints; user opt-outs; review and release process (including who reviews); existing devices at risk at switch-off; remaining work; and how to load test.",
+   "requires": [
+    "F36",
+    "F46",
+    "F50",
+    "F39",
+    "F47",
+    "F37",
+    "F48",
+    "F44",
+    "F38",
+    "F45",
+    "F31",
+    "F32",
+    "F42",
+    "F49",
+    "F34",
+    "F18",
+    "F40",
+    "F35"
+   ]
+  }
+ }
+}

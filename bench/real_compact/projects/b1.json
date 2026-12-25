@@ -1,0 +1,731 @@
+{
+ "id": "b1",
+ "title": "Hollow Tide matchmaking wait times",
+ "turns": [
+  {
+   "user": "Morning. Players of Hollow Tide are furious about queue times, and I've been asked to fix matchmaking. Can you start by looking at what's in the service repo?",
+   "assistant": "Morning. I had a look at the top level. The matchmaking service lives in services/matchmaker, with the ticket queue in queue.py, the pairing logic in pairing.py and tuning values in config/match.yaml. There's also an old load simulator under tools/sim that nobody seems to have touched in a while. Before changing anything I'd like to know where the waiting actually happens, because a slow pairing loop and over-strict rules look identical to a player.",
+   "tool": {
+    "command": "ls -R services/matchmaker",
+    "kind": "listing",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Fair. Ground rule before you go further: don't deploy anything or edit production config yourself. I do the rollouts, you prepare changes on a branch.",
+   "assistant": "Understood. I'll prepare everything on a branch and you do the rollouts; I won't touch production config or deploy. I'll also keep the changes small enough that each one can be reverted on its own, since matchmaking tweaks have a habit of interacting. Next I'll read the tuning file so we know what the service is currently configured to do, then compare that with what the logs say it does in practice.",
+   "tool": null
+  },
+  {
+   "user": "Sounds good. What does the config say about skill matching right now?",
+   "assistant": "The initial rating window is plus or minus 50 points, and it widens by 25 points every 30 seconds with no upper cap. A match needs ten players, five per side, and the ticket times out at 600 seconds. The 50 point starting window is tight for a population this size, but I don't want to blame it yet. The missing cap is the odder part, since a long-waiting ticket could eventually be matched against almost anyone.",
+   "tool": {
+    "command": "cat config/match.yaml",
+    "kind": "logs",
+    "lines": 16
+   }
+  },
+  {
+   "user": "The complaints say it's worst late at night, and worst for people in the southern region. Does the data back that up?",
+   "assistant": "It does. In the last week of matcher logs, median wait is about 48 seconds at peak, but the southern region between 01:00 and 06:00 server time has a median of 210 seconds, and the 95th percentile is at the 600 second timeout. So a chunk of those players never get a match at all. Northern and western regions are under 90 seconds even overnight. That points to thin population more than slow code.",
+   "tool": {
+    "command": "python tools/logstats.py --days 7 --by region,hour",
+    "kind": "tests",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Ok. What are we actually aiming for? I told the producer median under 90 seconds in every region at every hour.",
+   "assistant": "A median under 90 seconds everywhere and at all hours is a clear target, and I'll treat it as the goal. I'd suggest we also track the 95th percentile, because a good median can hide a tail of people who give up. Overnight south is the only place currently far off. Hitting 90 there will probably need either wider rating windows or borrowing players from a neighbouring region, and both cost something in match quality.",
+   "tool": null
+  },
+  {
+   "user": "Quality matters too. Design will reject anything where the average rating gap between the two teams goes over 120 points.",
+   "assistant": "Then 120 points of average team rating gap is a hard ceiling, and every option has to be checked against it. I'll add it to the simulator output so we see it next to wait time and can't quietly trade one for the other. The current pairing code doesn't compute team averages at all; it only compares each ticket to the anchor ticket. So today two teams could be lopsided even when every individual is within the window.",
+   "tool": {
+    "command": "grep -n \"rating\" services/matchmaker/pairing.py",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Huh, that's a bug in itself. Can you look at how it chooses the anchor?",
+   "assistant": "It picks the newest ticket as the anchor each tick. That's a real problem: someone who has waited five minutes only gets matched if a newer arrival happens to have them in its narrow window, and the newer ticket's window hasn't widened at all. So the widening logic for old tickets is effectively ignored. This probably explains a good share of the tail. Switching to oldest-first anchoring is small and low risk, and I'd do that first.",
+   "tool": {
+    "command": "sed -n 40,75p services/matchmaker/pairing.py",
+    "kind": "logs",
+    "lines": 20
+   }
+  },
+  {
+   "user": "Do it, oldest first. And please write a test that fails before the change, I don't trust fixes without that. That's how I want every fix done.",
+   "assistant": "Done on a branch called mm/oldest-anchor. I wrote a test with one ticket that has waited 300 seconds and nine compatible newer ones, confirmed it failed against the old code, then made the anchor the oldest ticket. It passes now, along with the existing tests. I'll follow the same routine from here on: failing test first, then the fix, so you can see the test actually catches the problem.",
+   "tool": {
+    "command": "pytest services/matchmaker/tests -q",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "Nice. Now the simulator. Does tools/sim still run? I'd rather not tune blind on live players.",
+   "assistant": "It didn't at first. It imports a module that was renamed, and it generates arrivals at a flat rate, which would be useless for studying the overnight dip. I fixed the import and made it replay real arrival timestamps from a log export instead of the synthetic rate. It takes a seed now, so two runs with the same input give the same result. I used seed 17 for the baseline so we can compare like with like.",
+   "tool": {
+    "command": "python tools/sim/run.py --replay exports/week.jsonl --seed 17",
+    "kind": "tests",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Good. What does the baseline look like compared with oldest-first?",
+   "assistant": "On the replayed week, baseline reproduces the live numbers reasonably: southern overnight median 204 seconds in the simulator against 210 in production. With oldest-first it drops to 171 seconds, and the 95th percentile comes off the timeout for the first time, landing around 480. Team gap stays near 70 points. That's a solid gain for one small change, but still nearly twice the 90 second target. Population is the remaining constraint.",
+   "tool": {
+    "command": "python tools/sim/compare.py baseline oldest",
+    "kind": "tests",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Could we just widen the window faster? Say 50 points every 15 seconds?",
+   "assistant": "I tried it. Overnight south median falls to about 110 seconds, but the average team gap climbs to 138, which breaks design's ceiling. A middle setting, 40 points every 20 seconds with a hard cap of 300 points, gives 128 seconds and a gap of 104. I'd recommend the middle one with the cap, since it stays legal and the cap prevents absurd matches. It doesn't get us to 90 by itself.",
+   "tool": {
+    "command": "python tools/sim/sweep.py --widen 50/15,40/20",
+    "kind": "tests",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Take the middle one. By the way, please keep your summaries short. I read these between meetings on my phone.",
+   "assistant": "Will do, short summaries from now on. The 40 per 20 seconds setting with the 300 cap is committed to config/match.yaml on a new branch, mm/widen-cap, with a test showing the cap is respected after a very long wait, which failed before I added the cap. Next up is the population problem in the south, where the realistic lever is cross-region matching.",
+   "tool": {
+    "command": "git diff main --stat",
+    "kind": "listing",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Cross-region is touchy. Network lead says nobody should be put on a server where their ping goes over 110 milliseconds.",
+   "assistant": "Then 110 milliseconds is the ping ceiling for any cross-region match. I looked at the latency samples: southern players reaching the western region have a median of 85 milliseconds, but about 18 percent exceed 110. Southern to northern is far worse, median 160, so north is off the table. The sensible design is to let southern players overflow only to the west, and only those whose measured ping to the west is under the limit.",
+   "tool": {
+    "command": "python tools/pingstats.py --from south",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "When should overflow kick in? I don't want people shipped west after five seconds.",
+   "assistant": "I'd start it after 60 seconds of waiting. Before that, a local match is still likely at most hours, and after it the ticket joins both the southern and western pools. With 60 seconds the simulator gives a southern overnight median of 94 seconds, team gap 101. Very close. One catch: the ticket has to be removed from both pools atomically when matched, or a player could be placed in two games.",
+   "tool": {
+    "command": "python tools/sim/sweep.py --overflow-after 45,60,90",
+    "kind": "tests",
+    "lines": 16
+   }
+  },
+  {
+   "user": "Where's the queue stored again? If we have two pools I want to know double-booking is really impossible.",
+   "assistant": "Each region has a sorted set in the shared queue store, keyed by enqueue time, and matcher processes are one per region. That means two processes could grab the same overflow ticket in the same tick. A lock per region pair would work but serialises both matchers. I prefer a claim script: the store checks the ticket is present in both sets and removes it from both in one operation. If any of the ten claims fails, the match is abandoned and the others released.",
+   "tool": {
+    "command": "grep -rn \"zadd\\|zrem\" services/matchmaker",
+    "kind": "logs",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Fine. Write it. Also when a match falls apart, do those people lose their place in line?",
+   "assistant": "Right now they would, and that would be unfair. Release will re-insert each ticket with its original enqueue time, so it keeps its place and its widened window. The claim script and release are on branch mm/overflow with a test that runs two matchers against one ticket; it failed before the script and passes now. It's feature flagged as overflow_enabled and defaults to off, so merging it changes nothing until you flip it.",
+   "tool": {
+    "command": "pytest tests/test_claim.py -v",
+    "kind": "tests",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Great. What about parties? Support says groups of four wait forever.",
+   "assistant": "Support is right. A party of four can only be completed by a solo on their side, and the matcher builds teams greedily from the anchor, so it often fills four slots with solos and duos and then can't place the party. I suggest placing the largest parties first when assembling teams. A separate party-only queue would be another option, but it would split an already thin population, so I'd avoid it.",
+   "tool": {
+    "command": "python tools/logstats.py --days 7 --by party_size",
+    "kind": "tests",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Agreed, but that can wait. I want something shippable this week. Also we never ship on Fridays here, so plan around that.",
+   "assistant": "Noted: no Friday releases. For this week I'd ship the oldest-first fix and the widening cap, which are tested and independent of each other. Overflow can follow once it has soaked in staging, and party assembly after that. I'd roll them out one at a time with a day between, so if waits or gap move unexpectedly we know which change did it.",
+   "tool": null
+  },
+  {
+   "user": "Can we see this on a dashboard? I don't want to be running your scripts to know whether it worked.",
+   "assistant": "The matcher already emits a wait-time metric but only as a global average, which is why the southern problem hid for so long. I need to add labels for region and party size, and a new metric for team rating gap per match. Those are cheap. The dashboard panels themselves live in the ops repo, which I don't have, so someone there needs to add them. I've written the metric changes; the panels are still to do.",
+   "tool": {
+    "command": "grep -rn \"metrics\\.\" services/matchmaker",
+    "kind": "logs",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Priya is a made up name we use for the staging bot account, ignore it. Can you run the overflow test in staging mode with simulated southern traffic?",
+   "assistant": "I ran it locally against a staging-like store with the overflow flag on and replayed southern overnight traffic. No double bookings across 3,000 matches, and 41 matches were abandoned on a failed claim and released correctly. Median wait was 92 seconds. It is not real staging, though; the soak on the actual staging environment is still yours to run, since I shouldn't be deploying there either without your say.",
+   "tool": {
+    "command": "python tools/sim/run.py --overflow --replay exports/south.jsonl",
+    "kind": "tests",
+    "lines": 17
+   }
+  },
+  {
+   "user": "Bad news. The network lead reviewed it and wants the ping ceiling at 90 milliseconds, not 110. Too many complaints about rubber-banding.",
+   "assistant": "Changed to 90 milliseconds. That removes more southern players from overflow: about 41 percent have a western ping above 90, against 18 percent above 110. Rerunning with the new limit, the southern overnight median goes back up to 118 seconds, so we're no longer near 90 with overflow alone. Team gap is unchanged. We'll need another lever, and I'd look at starting overflow earlier for those who do qualify.",
+   "tool": {
+    "command": "python tools/sim/run.py --overflow --max-ping 90",
+    "kind": "tests",
+    "lines": 12
+   }
+  },
+  {
+   "user": "Try starting overflow earlier then. What's the lowest you'd be comfortable with?",
+   "assistant": "Thirty seconds. Below that we'd ship people west who would have had a local match moments later. At 30 seconds the median is 101 seconds and the gap 103, so better but still over target. I've changed the overflow delay to 30 seconds on the branch. The remaining distance probably comes from match size: needing ten eligible people overnight is the real constraint, and I don't think tuning alone closes it.",
+   "tool": {
+    "command": "python tools/sim/sweep.py --overflow-after 20,30,45 --max-ping 90",
+    "kind": "tests",
+    "lines": 15
+   }
+  },
+  {
+   "user": "Could we fill with bots overnight? Some games do that.",
+   "assistant": "Possible, but I'd be careful. Bots in ranked would distort ratings, and players tend to notice and resent it. For unranked it's more defensible, if it's clearly labelled. There's no bot controller in this repo, so it isn't a quick change either. My recommendation is not to do bots in ranked at all and to leave unranked bots as a question for design rather than something we build this week.",
+   "tool": null
+  },
+  {
+   "user": "Design says no bots anywhere. They also said they can live with a gap of 100, not 120. So it got stricter.",
+   "assistant": "Both noted: no bots in any mode, and the average team gap ceiling is now 100 points. That matters, because our current simulation sits at 103, just over. I can bring it under by balancing the two teams after selecting ten players, trying the possible five-a-side splits and taking the smallest gap. There are only 126 distinct splits, so it's cheap, and parties stay together by filtering out splits that separate them.",
+   "tool": null
+  },
+  {
+   "user": "Do the split search. That sounds much better than what we had.",
+   "assistant": "Implemented on branch mm/balance, checking all 126 splits. The test builds ten tickets where the greedy split gives a gap of 160 and the best split gives 12; it failed before and passes now. Parties are never separated. On the replayed week the average gap drops from 103 to 38, which is a big improvement and costs about 2 milliseconds per match. That headroom means we could widen windows more without breaking design's ceiling.",
+   "tool": {
+    "command": "pytest tests/test_balance.py -v",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "So spend that headroom. What widening can we afford now?",
+   "assistant": "With balancing on, 50 points every 20 seconds and the cap raised to 350 gives a southern overnight median of 86 seconds, and the average gap is 61. That's under 90 and well within 100. I wouldn't push further: individual mismatches grow even when team averages look fine, and a 350 cap already allows a fairly wide spread in one lobby. I've updated the config on the branch.",
+   "tool": {
+    "command": "python tools/sim/sweep.py --balance --widen 50/20 --cap 350",
+    "kind": "tests",
+    "lines": 14
+   }
+  },
+  {
+   "user": "Under 90, finally. Does that depend on balancing shipping at the same time as the wider window?",
+   "assistant": "Yes, and it's important. Without balancing, the 50 per 20 seconds setting produces a gap of 134, which breaks the ceiling. So balancing must go out before or together with the wider window, never after. I suggest the order: oldest-first, then balancing, then the wider window, then overflow. That replaces the earlier plan of shipping the cap second.",
+   "tool": null
+  },
+  {
+   "user": "Put a short note about that dependency in the config file so nobody reorders it later.",
+   "assistant": "Added a comment above the widening values in config/match.yaml saying they assume split balancing is enabled, with the branch name. I also added a startup check: if balancing is off and the widening rate is above 40 per 20 seconds, the matcher logs a warning. I chose a warning over refusing to start, because a matcher that won't boot at night is a worse failure than a lopsided match.",
+   "tool": {
+    "command": "git diff config/match.yaml services/matchmaker/startup.py",
+    "kind": "logs",
+    "lines": 16
+   }
+  },
+  {
+   "user": "I like that. Small thing: in commit messages, always put the ticket number HT-482 at the front.",
+   "assistant": "Will do. Every commit for this work will start with HT-482. The earlier commits on the four branches don't have it, and since none are merged I can reword them if you like; I haven't done that without asking because it rewrites history you may already have pulled. Tell me if you want it, otherwise I'll just apply the prefix from here on.",
+   "tool": {
+    "command": "git log --oneline main..mm/balance",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Leave the old ones. Now, overnight south is solved on paper. What about ranked at the top end? Streamers complain too.",
+   "assistant": "Players above 2400 rating are about 1.5 percent of the population, and their median wait is 260 seconds at every hour. Widening helps them less because there's nobody within several hundred points. I'd treat that as a separate problem and not loosen rules for everyone to fix it. One option is a longer timeout for high ratings so they aren't dropped at 600 seconds, but it doesn't make matches appear.",
+   "tool": {
+    "command": "python tools/logstats.py --days 7 --rating-min 2400",
+    "kind": "tests",
+    "lines": 11
+   }
+  },
+  {
+   "user": "Agreed. Tell the producer the 90 second target excludes above 2400, I'll confirm with them.",
+   "assistant": "I'll word the status note that way: under 90 seconds median for every region and hour, excluding players above 2400 rating, pending your confirmation with the producer. Without that exclusion we would be claiming something the data doesn't support. It's worth adding an alert panel for that group anyway, so it stays visible and doesn't quietly get worse while we focus elsewhere.",
+   "tool": null
+  },
+  {
+   "user": "Now the party stuff. Go ahead and implement the largest-first ordering.",
+   "assistant": "Done on branch mm/party-first. Teams are filled with the largest parties first, then smaller ones, then solos, and the anchor is still the oldest ticket. The test with a waiting party of four failed before and passes now. In simulation, four-stack median wait drops from 305 to 140 seconds. Solo wait rose by 3 seconds, which I think is acceptable. Still not under 90 for four-stacks overnight.",
+   "tool": {
+    "command": "pytest tests/test_party.py -q",
+    "kind": "tests",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Staging soak on overflow ran overnight. Two players reported being disconnected at match start. Can you check the logs I dropped in exports/staging.log?",
+   "assistant": "Both disconnects were overflow players. They claimed fine, but the western game server rejected their session token, which is signed per region. So the matching is right and the handoff is wrong. The fix belongs in the session service: it needs to accept tokens from the southern region for overflow matches, or the matcher must request a western token at claim time. The second is contained in our code, so I'd do that.",
+   "tool": {
+    "command": "grep -n \"disconnect\\|token\" exports/staging.log",
+    "kind": "logs",
+    "lines": 18
+   }
+  },
+  {
+   "user": "Do that. And overflow stays off in production until a second soak is clean, no exceptions.",
+   "assistant": "Understood: overflow_enabled stays off in production until a second staging soak is clean. The token request is now part of the claim step on mm/overflow, with a test using a fake session service that rejects a southern token in the west; it failed first, passes now. If the token request fails, the whole match is released and re-queued with original times, the same path as a failed claim.",
+   "tool": {
+    "command": "pytest tests/test_overflow_token.py -v",
+    "kind": "tests",
+    "lines": 10
+   }
+  },
+  {
+   "user": "I shipped oldest-first yesterday. Southern overnight median went from 210 to 175. Does that match what you expected?",
+   "assistant": "Very close. The simulator predicted 171, so 175 is within the noise I'd expect from a different night's arrivals. That is a good sign the simulator is trustworthy for the next steps. I'd watch one more night before shipping balancing, mostly to check the 95th percentile, which the simulation said should come down to around 480 seconds. Can you pull that number from the dashboard or export the log?",
+   "tool": null
+  },
+  {
+   "user": "The 95th is 470. Balancing goes out Tuesday. Anything I should watch for?",
+   "assistant": "470 is fine. When balancing goes out on Tuesday, watch the team gap metric, which should fall sharply, and matcher tick duration. The split search is cheap per match, but during peak a single tick can form dozens of matches, so I'd set the alert at 200 milliseconds per tick. If it goes over, turning balancing off is safe as long as the wider window hasn't shipped yet.",
+   "tool": {
+    "command": "python tools/logstats.py --days 1 --metric p95",
+    "kind": "tests",
+    "lines": 8
+   }
+  },
+  {
+   "user": "Makes sense. When you write handover notes, use a table for branch status, I find that way easier than paragraphs.",
+   "assistant": "Sure, a table for branch status in any handover note. So far the branches are the oldest anchor one, now shipped, then balancing, the widening and cap work, overflow, and party assembly. I noticed the widening branch still has the older 40 per 20 values on it; the newer numbers were committed on the balancing branch. I'll need to move them so each branch is self-consistent.",
+   "tool": {
+    "command": "git branch -vv",
+    "kind": "listing",
+    "lines": 9
+   }
+  },
+  {
+   "user": "Also the producer confirmed the 2400 exclusion. And they want a weekly report on waits, every Monday.",
+   "assistant": "Good, the exclusion is confirmed, so I'll state the target that way without the caveat. For the Monday report I wrote tools/weekly_report.py, which prints median and 95th percentile wait by region and hour plus the average team gap, and lists the above-2400 group separately. It reads the log export, so someone has to drop that file in place first. Scheduling it automatically is still to do.",
+   "tool": {
+    "command": "python tools/weekly_report.py --week last",
+    "kind": "tests",
+    "lines": 19
+   }
+  },
+  {
+   "user": "Last thing for today. The timeout: players hate waiting ten minutes then getting nothing. Cut it to 300 seconds?",
+   "assistant": "I'd do it, with a condition. At 300 seconds about 6 percent of southern overnight tickets would time out today, but under 1 percent with the new changes live. So cut it after balancing, the wider window and overflow are all out, not before. For high ratings I'd keep 600, since their median is 260 and a 300 limit would drop nearly half of them.",
+   "tool": {
+    "command": "python tools/sim/run.py --all --timeout 300",
+    "kind": "tests",
+    "lines": 13
+   }
+  },
+  {
+   "user": "Fine, keep it on the list. I'm heading out; anything you're still unsure about?",
+   "assistant": "One thing. All the simulation assumes players don't change behaviour, but shorter queues may bring more overnight players in, or overflow may push some away if their ping feels worse. I'd recheck the numbers two weeks after overflow is live before declaring the target met. Everything else is written down on the branches. Enjoy your evening, and tell me how Tuesday goes.",
+   "tool": null
+  }
+ ],
+ "halfway": 20,
+ "facts": [
+  {
+   "id": "F1",
+   "turn": 1,
+   "until": null,
+   "category": "fact",
+   "text": "The Hollow Tide matchmaking service lives in services/matchmaker, with the ticket queue in queue.py, pairing logic in pairing.py and tuning values in config/match.yaml."
+  },
+  {
+   "id": "F2",
+   "turn": 2,
+   "until": null,
+   "category": "constraint",
+   "text": "The assistant must not deploy or edit production config; it prepares changes on a branch and the user does all rollouts."
+  },
+  {
+   "id": "F3",
+   "turn": 3,
+   "until": null,
+   "category": "fact",
+   "text": "At the start of the work the rating window began at plus or minus 50 points and widened by 25 points every 30 seconds with no upper cap."
+  },
+  {
+   "id": "F4",
+   "turn": 4,
+   "until": null,
+   "category": "fact",
+   "text": "The southern region between 01:00 and 06:00 server time has a median wait of 210 seconds with the 95th percentile at the 600 second timeout, against about 48 seconds median at peak."
+  },
+  {
+   "id": "F5",
+   "turn": 5,
+   "until": null,
+   "category": "constraint",
+   "text": "The goal the user gave the producer is a median queue wait under 90 seconds in every region at every hour."
+  },
+  {
+   "id": "F6",
+   "turn": 6,
+   "until": 24,
+   "category": "constraint",
+   "text": "Design rejects any change where the average rating gap between the two teams exceeds 120 points."
+  },
+  {
+   "id": "F7",
+   "turn": 7,
+   "until": null,
+   "category": "fact",
+   "text": "The matcher was picking the newest ticket as the anchor each tick, so the widened windows of long-waiting tickets were effectively ignored."
+  },
+  {
+   "id": "F8",
+   "turn": 8,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants every fix to come with a test that is shown to fail before the change is applied."
+  },
+  {
+   "id": "F9",
+   "turn": 8,
+   "until": null,
+   "category": "decision",
+   "text": "Anchor selection was changed to oldest-ticket-first on branch mm/oldest-anchor."
+  },
+  {
+   "id": "F10",
+   "turn": 9,
+   "until": null,
+   "category": "decision",
+   "text": "The simulator in tools/sim now replays real arrival timestamps from a log export instead of generating a flat synthetic arrival rate."
+  },
+  {
+   "id": "F11",
+   "turn": 11,
+   "until": 26,
+   "category": "decision",
+   "text": "The window widening was set to 40 points every 20 seconds with a hard cap of 300 points."
+  },
+  {
+   "id": "F12",
+   "turn": 12,
+   "until": null,
+   "category": "preference",
+   "text": "The user wants the assistant's summaries kept short because they read them on their phone between meetings."
+  },
+  {
+   "id": "F13",
+   "turn": 13,
+   "until": 21,
+   "category": "constraint",
+   "text": "The network lead requires that no player be put on a server where their ping exceeds 110 milliseconds."
+  },
+  {
+   "id": "F14",
+   "turn": 13,
+   "until": null,
+   "category": "decision",
+   "text": "Southern players may overflow only to the western region; the northern region is ruled out because median ping there is 160 milliseconds."
+  },
+  {
+   "id": "F15",
+   "turn": 14,
+   "until": 22,
+   "category": "decision",
+   "text": "Cross-region overflow is set to start after 60 seconds of waiting, after which the ticket joins both southern and western pools."
+  },
+  {
+   "id": "F16",
+   "turn": 14,
+   "until": null,
+   "category": "constraint",
+   "text": "A matched overflow ticket must be removed from both pools atomically so a player cannot be placed in two games."
+  },
+  {
+   "id": "F17",
+   "turn": 15,
+   "until": null,
+   "category": "decision",
+   "text": "Double-booking is prevented with an atomic claim script in the queue store rather than a lock per region pair, which would serialise both matchers."
+  },
+  {
+   "id": "F18",
+   "turn": 16,
+   "until": null,
+   "category": "decision",
+   "text": "Released tickets are re-inserted with their original enqueue time so players keep their place and widened window."
+  },
+  {
+   "id": "F19",
+   "turn": 16,
+   "until": null,
+   "category": "fact",
+   "text": "Overflow lives on branch mm/overflow behind the overflow_enabled feature flag, which defaults to off."
+  },
+  {
+   "id": "F20",
+   "turn": 17,
+   "until": null,
+   "category": "decision",
+   "text": "To help parties, teams will be assembled largest-party-first; a separate party-only queue was rejected because it would split a thin population."
+  },
+  {
+   "id": "F21",
+   "turn": 18,
+   "until": null,
+   "category": "constraint",
+   "text": "The team never ships releases on Fridays."
+  },
+  {
+   "id": "F22",
+   "turn": 18,
+   "until": 27,
+   "category": "decision",
+   "text": "Oldest-first and the widening cap ship first, one at a time with a day between; overflow follows after soaking in staging, then party assembly."
+  },
+  {
+   "id": "F23",
+   "turn": 19,
+   "until": null,
+   "category": "fact",
+   "text": "The matcher originally emitted wait time only as a global average, and region and party size labels plus a per-match team rating gap metric have been added."
+  },
+  {
+   "id": "F24",
+   "turn": 19,
+   "until": null,
+   "category": "open_task",
+   "text": "Dashboard panels for the new matchmaking metrics still need to be added by someone with access to the ops repo."
+  },
+  {
+   "id": "F25",
+   "turn": 20,
+   "until": 34,
+   "category": "open_task",
+   "text": "The overflow change still needs a soak on the real staging environment, run by the user."
+  },
+  {
+   "id": "F26",
+   "turn": 21,
+   "until": null,
+   "category": "constraint",
+   "text": "The ping ceiling for any match is now 90 milliseconds."
+  },
+  {
+   "id": "F27",
+   "turn": 22,
+   "until": null,
+   "category": "decision",
+   "text": "Cross-region overflow now starts after 30 seconds of waiting."
+  },
+  {
+   "id": "F28",
+   "turn": 24,
+   "until": null,
+   "category": "constraint",
+   "text": "Design now rejects any change where the average team rating gap exceeds 100 points."
+  },
+  {
+   "id": "F29",
+   "turn": 24,
+   "until": null,
+   "category": "constraint",
+   "text": "Design has ruled out bot backfill in every mode, ranked and unranked."
+  },
+  {
+   "id": "F30",
+   "turn": 25,
+   "until": null,
+   "category": "decision",
+   "text": "Teams are balanced by searching the 126 possible five-a-side splits for the smallest rating gap while never separating parties."
+  },
+  {
+   "id": "F31",
+   "turn": 25,
+   "until": null,
+   "category": "fact",
+   "text": "Split balancing on branch mm/balance cut the simulated average team gap from 103 to 38 at about 2 milliseconds per match."
+  },
+  {
+   "id": "F32",
+   "turn": 26,
+   "until": null,
+   "category": "decision",
+   "text": "The window now widens by 50 points every 20 seconds with a cap of 350, giving a simulated southern overnight median of 86 seconds."
+  },
+  {
+   "id": "F33",
+   "turn": 27,
+   "until": null,
+   "category": "constraint",
+   "text": "Balancing must ship before or together with the wider window, because without it the gap would be 134."
+  },
+  {
+   "id": "F34",
+   "turn": 27,
+   "until": null,
+   "category": "decision",
+   "text": "The rollout order is now oldest-first, then split balancing, then the wider window, then overflow."
+  },
+  {
+   "id": "F35",
+   "turn": 28,
+   "until": null,
+   "category": "decision",
+   "text": "The matcher logs a startup warning, rather than refusing to start, if balancing is off while widening is above 40 points per 20 seconds."
+  },
+  {
+   "id": "F36",
+   "turn": 29,
+   "until": null,
+   "category": "preference",
+   "text": "Every commit message for this work must start with the ticket number HT-482."
+  },
+  {
+   "id": "F37",
+   "turn": 30,
+   "until": null,
+   "category": "fact",
+   "text": "Players above 2400 rating are about 1.5 percent of the population and have a median wait of 260 seconds at every hour."
+  },
+  {
+   "id": "F38",
+   "turn": 32,
+   "until": null,
+   "category": "fact",
+   "text": "Largest-party-first is implemented on branch mm/party-first and cut simulated four-stack median wait from 305 to 140 seconds, adding 3 seconds for solos."
+  },
+  {
+   "id": "F39",
+   "turn": 33,
+   "until": null,
+   "category": "fact",
+   "text": "Staging disconnects happened because western game servers rejected overflow players' session tokens, which are signed per region."
+  },
+  {
+   "id": "F40",
+   "turn": 33,
+   "until": null,
+   "category": "decision",
+   "text": "The token problem will be fixed by having the matcher request a western token at claim time rather than changing the session service."
+  },
+  {
+   "id": "F41",
+   "turn": 34,
+   "until": null,
+   "category": "constraint",
+   "text": "overflow_enabled must stay off in production until a second staging soak is clean."
+  },
+  {
+   "id": "F42",
+   "turn": 34,
+   "until": null,
+   "category": "open_task",
+   "text": "A second staging soak of overflow with the token fix still needs to be run."
+  },
+  {
+   "id": "F43",
+   "turn": 35,
+   "until": null,
+   "category": "fact",
+   "text": "Oldest-first anchoring has been shipped to production and the southern overnight median fell from 210 to 175 seconds, close to the simulated 171."
+  },
+  {
+   "id": "F44",
+   "turn": 36,
+   "until": null,
+   "category": "constraint",
+   "text": "An alert should fire if matcher tick duration exceeds 200 milliseconds after balancing ships."
+  },
+  {
+   "id": "F45",
+   "turn": 37,
+   "until": null,
+   "category": "preference",
+   "text": "In handover notes the user wants branch status shown as a table."
+  },
+  {
+   "id": "F46",
+   "turn": 37,
+   "until": null,
+   "category": "open_task",
+   "text": "The newer widening values were committed on mm/balance and need to be moved to mm/widen-cap so each branch is self-consistent."
+  },
+  {
+   "id": "F47",
+   "turn": 38,
+   "until": null,
+   "category": "fact",
+   "text": "The producer has confirmed that the 90 second target excludes players above 2400 rating."
+  },
+  {
+   "id": "F48",
+   "turn": 38,
+   "until": null,
+   "category": "open_task",
+   "text": "The weekly Monday wait report script tools/weekly_report.py exists but still needs to be scheduled automatically."
+  },
+  {
+   "id": "F49",
+   "turn": 39,
+   "until": null,
+   "category": "decision",
+   "text": "The ticket timeout will drop from 600 to 300 seconds only after balancing, the wider window and overflow are all live, keeping 600 seconds for players above 2400."
+  },
+  {
+   "id": "F50",
+   "turn": 40,
+   "until": null,
+   "category": "open_task",
+   "text": "The wait numbers should be rechecked two weeks after overflow is live before declaring the target met."
+  }
+ ],
+ "questions": {
+  "half": {
+   "prompt": "Write the plan I can hand a colleague for the Hollow Tide matchmaking work so far. Cover: the repo layout, how the assistant is allowed to make changes and how fixes must be verified, the targets and limits any change must respect, what was found to be causing long waits, decisions on anchoring, widening, cross-region matching and ticket claiming, the branches and flags, how parties will be handled, release rules, observability, and what is still to be done.",
+   "requires": [
+    "F1",
+    "F2",
+    "F8",
+    "F5",
+    "F6",
+    "F7",
+    "F11",
+    "F13",
+    "F14",
+    "F15",
+    "F17",
+    "F18",
+    "F19",
+    "F20",
+    "F21",
+    "F22",
+    "F24",
+    "F25"
+   ]
+  },
+  "end": {
+   "prompt": "Write the handover note for whoever takes over Hollow Tide matchmaking next week. Cover: permissions and working habits, how notes and commits should be formatted, the current targets and limits, current tuning values and team balancing, cross-region behaviour and its release conditions, rollout order and dependencies, what is already live, open engineering and operational tasks, the high-rating case, planned timeout changes, and release calendar rules.",
+   "requires": [
+    "F2",
+    "F12",
+    "F45",
+    "F36",
+    "F47",
+    "F28",
+    "F26",
+    "F27",
+    "F32",
+    "F30",
+    "F34",
+    "F33",
+    "F41",
+    "F43",
+    "F42",
+    "F46",
+    "F49",
+    "F21"
+   ]
+  }
+ }
+}

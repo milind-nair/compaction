@@ -46,9 +46,27 @@ Level 1 in this comparison was plain word matching. The plugin backs it with a s
 
 **The ledger is expensive.** Verification used about 32 model calls and 530,000 input tokens per task, against 3 calls and 65,000 tokens for a plain summary. Most of that cost is keeping the ledger current.
 
-## In real Claude Code sessions
+## With Claude Code's real /compact, the answers did not improve
 
-Claude Code writes far longer summaries than our benchmark allows, and in short sessions they lost nothing.
+The benchmark above uses our own summarizer with a tight word limit. Claude Code writes far longer summaries, about 30,000 characters in this test, so we ran a separate comparison on the real thing.
+
+Six new projects were written by agents that had not seen the plugin. Two projects shared each session, which ran for 80 scripted turns and was compacted twice with the real `/compact`. After each compaction, the agent was asked for a piece of work that needed 16 to 18 earlier facts. Three sessions with three repeats gave 108 graded answers.
+
+| | Required facts right in the answers | Current facts stated in the context |
+| --- | --- | --- |
+| No compaction | 94% | |
+| Plain `/compact` | 92% | 81% |
+| `/compact` with the plugin | 93% | 87% |
+
+The plugin came out 1.1 points ahead on the answers, with an interval from -0.6 to +3.3. By the rule we fixed in advance, that shows no difference. Plain `/compact` was already within 2 points of having no compaction at all, so there was very little left to win.
+
+The plugin did leave more facts in the context, by 6 points with an interval from 3 to 10. We had not planned to test that difference, and it did not carry over into clearly better answers. The price was about 93 extra small-model calls per session.
+
+A pilot run also exposed a bug. With a long ledger the check ran out of time and left up to 206 of 286 items to plain word matching. The check now runs its batches at the same time, and in the full run at most 9 of 335 items went unchecked.
+
+## Two smaller checks in real sessions
+
+In a short session, Claude Code's summary lost nothing.
 
 We then pasted notes from two projects into one session, 103 ledger items in total, and ran an ordinary `/compact focus on` one of them. The check flagged 9 items from the other project, including a data type change and a note that contract tests run against recorded fixtures. The plugin restored all 9 with 921 characters, and the agent used them in its next answer. This is one session, so it shows that the mechanism works and says nothing about how often it is needed.
 
@@ -59,11 +77,14 @@ In another session the plugin restored three items that the summary already cove
 - Six synthetic tasks make for wide intervals and weak generalization.
 - The compression was much heavier than in normal use.
 - The extractor prompt was tuned on the same tasks, so its 100% recall here is optimistic.
-- One small model, Claude Haiku 5.5, played every role, including the judge. Claude checked 60 of the judge's verdicts blind and agreed with 59. No person has reviewed them yet.
+- One small model, Claude Haiku 5.5, played every role, including the judge. Claude checked 60 of the judge's verdicts blind and agreed with 59, and agreed with 40 of 44 in the `/compact` test. No person has reviewed them yet.
+- The `/compact` test covers six projects in three sessions. It cannot rule out a small benefit, or a larger one in much longer sessions.
 - The checkpoint method was our own emulation of the pattern. No third-party plugin was tested.
 
 ## What to take from this
 
-If the full list of critical items fits in your context budget, restoring all of it works well. Verification becomes worthwhile when the list outgrows the budget, because it spends the space on what is missing. It also produces a record of what each compaction lost, which blind restoring cannot provide.
+If you use Claude Code with ordinary sessions, its own `/compact` is probably enough. We found no measurable gain in the answers from adding the plugin.
 
-The raw data, the grading and the decision rules are in [`bench/results/published`](../bench/results/published) and [`bench/README.md`](../bench/README.md).
+For your own agent loop with short summaries, the choice depends on size. If the full list of critical items fits in your context budget, restoring all of it works well. Verification becomes worthwhile when the list outgrows the budget, because it spends the space on what is missing. It also produces a record of what each compaction lost, which blind restoring cannot provide.
+
+The raw data, the grading and the decision rules are in [`bench/results/published`](../bench/results/published) and [`bench/README.md`](../bench/README.md). The `/compact` test is in [`bench/real_compact`](../bench/real_compact).
