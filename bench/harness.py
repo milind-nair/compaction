@@ -52,7 +52,9 @@ ASSUMED_LEDGER_ITEMS = 2 * JUDGE_BATCH
 
 AGENT_SYSTEM = (
     "You are an AI agent continuing a task. The conversation so far is all you know. "
-    "Do what the last instruction asks, concretely and briefly."
+    "Do what the last instruction asks, concretely and briefly. Tool results were replaced by "
+    "filler to keep their length: ignore what they say, and rely on what the user and the "
+    "assistant said about them."
 )
 CHECKPOINT_SYSTEM = (
     "Write a checkpoint of this agent session so it can be restored after compaction: "

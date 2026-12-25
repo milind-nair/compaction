@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -63,8 +63,14 @@ class MockAPI:
                     return self._json({"input_tokens": 100})
                 if "/v1/messages" not in self.path:
                     return self._json({})
-                mock.requests.append(body)
-                reply = mock.responder(body)
+                structured = any(t.get("name") == "StructuredOutput" for t in body.get("tools", []))
+                if structured and "tool_result" in new_user_text(body):
+                    reply = Reply("done")  # the answer was already given through the tool
+                else:
+                    mock.requests.append(body)
+                    reply = mock.responder(body)
+                    if structured and not reply.tool_name:  # how claude --json-schema wants its answer
+                        reply = replace(reply, tool_name="StructuredOutput", tool_input=json.loads(reply.text))
                 number = len(mock.requests)
                 if reply.tool_name:
                     block = {"type": "tool_use", "id": f"toolu_{number}", "name": reply.tool_name, "input": {}}

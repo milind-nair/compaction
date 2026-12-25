@@ -11,6 +11,7 @@ import pytest
 from compaction_guard import ClaudeCLI, LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
 from compaction_guard import ledger as ledger_module
 from compaction_guard import llm as llm_module
+from compaction_guard.extractor import Extractor
 from compaction_guard.ledger import read_json, write_json
 from compaction_guard.llm import AnthropicLLM, BadReply, default_llm, find_claude, parse_json
 
@@ -475,3 +476,27 @@ def test_read_json_defaults_only_when_missing_or_invalid(tmp_path, monkeypatch):
         read_json(path, {})
     with pytest.raises(PermissionError):
         Ledger.load(path)
+
+
+def test_cli_backend_asks_for_structured_output(monkeypatch):
+    """Pasting the schema into the prompt made a small model echo it instead of answering."""
+    schema = {"type": "object", "properties": {"ops": {"type": "array"}}, "required": ["ops"]}
+    seen = {}
+
+    def run(command, data, *rest):
+        seen["schema"] = json.loads(command[command.index("--json-schema") + 1])
+        reply = {"type": "result", "result": "done", "structured_output": {"ops": []}, "usage": {}}
+        return 0, json.dumps(reply).encode(), b""
+
+    monkeypatch.setattr(llm_module, "_run", run)
+    assert ClaudeCLI(executable="claude").complete_json("s", "p", schema) == {"ops": []}
+    assert seen["schema"] == schema
+
+
+def test_an_echoed_schema_is_a_bad_reply_not_an_empty_extraction():
+    class Echo(LLM):
+        def complete(self, system, prompt, *, schema=None, max_tokens=16000):
+            return json.dumps(schema)
+
+    with pytest.raises(llm_module.BadReply):
+        Extractor(Echo()).extract(Ledger(), "user: The limit is 3.", 1)

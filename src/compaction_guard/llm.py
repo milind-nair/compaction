@@ -264,8 +264,6 @@ class ClaudeCLI(LLM):
         self.timeout = timeout
 
     def complete(self, system, prompt, *, schema=None, max_tokens=16000):
-        if schema:
-            system += "\n\nReply with one JSON object matching this schema and nothing else:\n" + json.dumps(schema)
         env = dict(os.environ, **{INTERNAL_ENV: "1"})
         limit = self._time_limit(self.timeout)
         try:
@@ -284,6 +282,8 @@ class ClaudeCLI(LLM):
                     "--output-format", "json",
                     "--system-prompt-file", prompt_file,
                 ]
+                if schema:  # not pasted into the prompt: small models sometimes echo it back
+                    command += ["--json-schema", json.dumps(schema)]
                 # Bytes, not text mode: text mode would turn every newline into
                 # CRLF on Windows, so the model would not see the prompt as written.
                 returncode, stdout, stderr = _run(command, prompt.encode("utf-8"), limit, env, cwd)
@@ -303,6 +303,8 @@ class ClaudeCLI(LLM):
         self.usage.record(reply.get("usage") or {})
         if unusable:
             raise BadReply(f"model stopped with {reply['stop_reason']}")
+        if schema and isinstance(reply.get("structured_output"), dict):
+            return json.dumps(reply["structured_output"])
         return reply.get("result") or ""
 
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from .ledger import CATEGORIES, Ledger
-from .llm import LLM
+from .llm import LLM, BadReply
 
 SYSTEM = """You maintain a ledger of load-bearing items for a long-running AI agent. The \
 ledger is checked after the agent's context is compacted, and anything missing is put back.
@@ -71,6 +71,8 @@ class Extractor:
                 'text, "retire" needs id.'
             )
             ops = self.llm.complete_json(SYSTEM, prompt, SCHEMA).get("ops", [])
-            for key, value in ledger.apply(ops if isinstance(ops, list) else [], turn).items():
+            if not isinstance(ops, list):  # an echoed schema, say; not the same as "nothing to add"
+                raise BadReply("the extractor's reply has no list of operations")
+            for key, value in ledger.apply(ops, turn).items():
                 totals[key] += value
         return totals
