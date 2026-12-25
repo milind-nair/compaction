@@ -48,6 +48,20 @@ def _queued_prompt(attachment: dict) -> dict:
     return {"role": "user", "content": attachment.get("prompt") or ""}
 
 
+def _lines(handle):
+    """(start, end, entry) for each complete line; the entry is {} if it is not a JSON object."""
+    end = handle.tell()
+    for line in handle:
+        if not line.endswith(b"\n"):  # still being written
+            return
+        start, end = end, end + len(line)
+        try:
+            entry = json.loads(line.decode("utf-8", "replace"))
+        except ValueError:
+            entry = None
+        yield start, end, entry if isinstance(entry, dict) else {}
+
+
 def read_new(path: str, offset: int) -> list[tuple[str, int]]:
     """Return (text, end_offset) for each complete line after ``offset``.
 
@@ -57,20 +71,9 @@ def read_new(path: str, offset: int) -> list[tuple[str, int]]:
     file = Path(path)
     if offset > file.stat().st_size:  # the transcript was rewritten
         offset = 0
-    out: list[tuple[str, int]] = []
     with open(file, "rb") as handle:
         handle.seek(offset)
-        for line in handle:
-            if not line.endswith(b"\n"):  # still being written
-                break
-            offset += len(line)
-            try:
-                entry = json.loads(line.decode("utf-8", "replace"))
-                text = entry_text(entry) if isinstance(entry, dict) else ""
-            except ValueError:
-                text = ""
-            out.append((text, offset))
-    return out
+        return [(entry_text(entry), end) for _, end, entry in _lines(handle)]
 
 
 def chunks(rows: list[tuple[str, int]], max_chars: int) -> list[tuple[str, int]]:
@@ -97,17 +100,8 @@ def _entries(path: str, start: int):
         if start:
             handle.seek(start - 1)
             handle.readline()  # the rest of a line cut in two
-        offset = handle.tell()
-        for line in handle:
-            if not line.endswith(b"\n"):
-                break
-            try:
-                entry = json.loads(line.decode("utf-8", "replace"))
-            except ValueError:
-                entry = None
-            if isinstance(entry, dict):
-                yield offset, entry
-            offset += len(line)
+        for offset, _, entry in _lines(handle):
+            yield offset, entry
 
 
 def contains(path: str, needle: str, tail: int = 256_000) -> bool:

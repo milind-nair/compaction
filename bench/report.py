@@ -61,6 +61,13 @@ def _split(records: list) -> tuple:
     return runs, [r for r in current if r["kind"] == "extraction"]
 
 
+def _checks(run: dict):
+    """(cycle, fact, passed) for every judged check of a run."""
+    for cycle in run["cycles"]:
+        for fact, passed in cycle["outcome"].items():
+            yield cycle, fact, passed
+
+
 # --- genuine failures ---------------------------------------------------------------
 
 
@@ -74,23 +81,21 @@ def outcome_rows(records: list) -> list:
     reference = {}
     for run in runs:
         if run["arm"] == "none":
-            for cycle in run["cycles"]:
-                for fact, passed in cycle["outcome"].items():
-                    reference[run["task"], run["repeat"], cycle["cycle"], fact] = passed
+            for cycle, fact, passed in _checks(run):
+                reference[run["task"], run["repeat"], cycle["cycle"], fact] = passed
     rows = []
     for run in runs:
         if run["arm"] == "none":
             continue
-        for cycle in run["cycles"]:
-            for fact, passed in cycle["outcome"].items():
-                found = cycle.get("detectors")
-                rows.append({
-                    "arm": run["arm"], "task": run["task"], "repeat": run["repeat"],
-                    "cycle": cycle["cycle"], "fact": fact, "passed": passed,
-                    "reference": reference.get((run["task"], run["repeat"], cycle["cycle"], fact)),
-                    "lost": not cycle["present"][fact],
-                    "flags": {d: found[d][fact] for d in DETECTORS} if found else None,
-                })
+        for cycle, fact, passed in _checks(run):
+            found = cycle.get("detectors")
+            rows.append({
+                "arm": run["arm"], "task": run["task"], "repeat": run["repeat"],
+                "cycle": cycle["cycle"], "fact": fact, "passed": passed,
+                "reference": reference.get((run["task"], run["repeat"], cycle["cycle"], fact)),
+                "lost": not cycle["present"][fact],
+                "flags": {d: found[d][fact] for d in DETECTORS} if found else None,
+            })
     return rows
 
 
@@ -112,9 +117,8 @@ def noise_floor(records: list) -> tuple:
     checks: dict = {}
     for run in _split(records)[0]:
         if run["arm"] == "none" and not run["error"]:
-            for cycle in run["cycles"]:
-                for fact, passed in cycle["outcome"].items():
-                    checks.setdefault((run["task"], cycle["cycle"], fact), []).append(passed)
+            for cycle, fact, passed in _checks(run):
+                checks.setdefault((run["task"], cycle["cycle"], fact), []).append(passed)
     failed = sum(sum(v) * (len(v) - sum(v)) for v in checks.values())
     return failed, sum(sum(v) * (len(v) - 1) for v in checks.values())
 
@@ -276,7 +280,7 @@ def decide_q2(detection: dict) -> tuple:
     return wins, (
         f"{distinct} distinct genuine failures caught by level 3 and missed by level 1 "
         f"(needs {MIN_ONLY_LEVEL3}), from {tasks} tasks (needs {MIN_ONLY_LEVEL3_TASKS}), "
-        f"precision {_ratio(level3['tp'], flagged)} (needs {MIN_PRECISION:.0%}); level 2 missed "
+        f"precision {ratio(level3['tp'], flagged)} (needs {MIN_PRECISION:.0%}); level 2 missed "
         f"{detection['only_level3_level2_missed']} of them too; {detection['only_level3']} catches "
         "when arms and repeats are pooled"
     )
@@ -285,7 +289,7 @@ def decide_q2(detection: dict) -> tuple:
 # --- markdown -----------------------------------------------------------------------
 
 
-def _ratio(numerator: int, denominator: int) -> str:
+def ratio(numerator: int, denominator: int) -> str:
     return f"{100 * numerator / denominator:.0f}% ({numerator}/{denominator})" if denominator else "-"
 
 
@@ -309,7 +313,7 @@ def _interval(result: dict, scale: float = 100, unit: str = " pts") -> str:
 
 def _retention(runs: list, cycle: int) -> str:
     verdicts = [v for r in runs if len(r["cycles"]) > cycle for v in r["cycles"][cycle]["present"].values()]
-    return _ratio(sum(verdicts), len(verdicts))
+    return ratio(sum(verdicts), len(verdicts))
 
 
 def _overhead(runs: list, extraction: dict, field: str) -> str:
@@ -330,7 +334,7 @@ def _arm_tables(arms, good, rows, extraction, floor) -> list:
         runs = [r for r in good if r["arm"] == arm]
         counts = failure_counts([r for r in rows if r["arm"] == arm])
         required = [v for r in runs for v in r["requirements"].values()]
-        reference = "reference" if arm == "none" else _ratio(counts["failures"], counts["scored"])
+        reference = "reference" if arm == "none" else ratio(counts["failures"], counts["scored"])
         adjusted = "-"
         if arm != "none" and counts["scored"]:
             adjusted = "needs at least 2 repeats"
@@ -339,7 +343,7 @@ def _arm_tables(arms, good, rows, extraction, floor) -> list:
         main.append(
             [arm, len(runs)]
             + [_retention(runs, c) for c in range(cycles)]
-            + [reference, adjusted, counts["none_failed"], counts["none_missing"], _ratio(sum(required), len(required))]
+            + [reference, adjusted, counts["none_failed"], counts["none_missing"], ratio(sum(required), len(required))]
         )
         cost.append(
             [arm, _mean([_injected(r) for r in runs])]
@@ -349,9 +353,9 @@ def _arm_tables(arms, good, rows, extraction, floor) -> list:
     header = ["arm", "runs"] + [f"retained, cycle {c + 1}" for c in range(cycles)]
     header += ["genuine failure rate", "minus noise floor", "excluded: none failed", "excluded: no none action", "final requirements met"]
     lines = ["## Arms", ""] + _table(header, main) + [""]
-    passed = [v for r in good if r["arm"] == "none" for c in r["cycles"] for v in c["outcome"].values()]
-    lines += [f"`none` itself passed {_ratio(sum(passed), len(passed))} of its checks.", ""]
-    noise = _ratio(*floor) if floor[1] else "needs at least 2 repeats"
+    passed = [v for r in good if r["arm"] == "none" for _, _, v in _checks(r)]
+    lines += [f"`none` itself passed {ratio(sum(passed), len(passed))} of its checks.", ""]
+    noise = ratio(*floor) if floor[1] else "needs at least 2 repeats"
     lines += [f"Noise floor: {noise}. This is how often one `none` repeat fails a check that another "
               "`none` repeat passes; agents are stochastic, so a genuine failure rate near it may be "
               "chance.", ""]
@@ -377,7 +381,7 @@ def _comparison_section(records, tasks, seed) -> tuple:
                 overall[verify, blind] = found
             rows.append([
                 f"{verify} vs {blind}", label, found["outcome"]["tasks"],
-                f"{_ratio(found['passed_verify'], found['pairs'])} / {_ratio(found['passed_blind'], found['pairs'])}",
+                f"{ratio(found['passed_verify'], found['pairs'])} / {ratio(found['passed_blind'], found['pairs'])}",
                 _interval(found["outcome"]),
                 _interval(found["requirements"]),
                 _interval(found["retention"]),
@@ -400,7 +404,7 @@ def _comparison_section(records, tasks, seed) -> tuple:
 
 def _detection_table(found: dict) -> list:
     rows = [
-        [name, v["tp"], v["fp"], v["fn"], _ratio(v["tp"], v["tp"] + v["fp"]), _ratio(v["tp"], v["tp"] + v["fn"])]
+        [name, v["tp"], v["fp"], v["fn"], ratio(v["tp"], v["tp"] + v["fp"]), ratio(v["tp"], v["tp"] + v["fn"])]
         for name, v in found["detectors"].items()
     ]
     return _table(["detector", "true pos", "false pos", "false neg", "precision", "recall"], rows)
@@ -414,8 +418,8 @@ def _extractor_section(extractions: list) -> list:
     lines += _table(
         ["metric", "value"],
         [
-            ["recall (hand facts found in the final ledger)", _ratio(sum(recall), len(recall))],
-            ["precision (final ledger items supported and still true)", _ratio(sum(precision), len(precision))],
+            ["recall (hand facts found in the final ledger)", ratio(sum(recall), len(recall))],
+            ["precision (final ledger items supported and still true)", ratio(sum(precision), len(precision))],
         ],
     )
     spent = [e["extraction_usage"] for e in extractions]

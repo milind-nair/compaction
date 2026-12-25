@@ -69,11 +69,9 @@ PRESERVE_GUIDANCE = (
 )
 CHECKPOINT_HEADER = "[restored checkpoint]"
 
-_ALL = 10**9  # text kept in a tool result still counts as surviving
-
 
 def _context(messages) -> str:
-    return render(messages, max_tool_chars=_ALL)
+    return render(messages, max_tool_chars=None)  # text kept in a tool result still counts as surviving
 
 
 def _usage(llm) -> dict:

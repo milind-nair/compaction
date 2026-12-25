@@ -10,7 +10,6 @@ Uses the signed-in `claude`. Finished pieces in --out are kept, so running it ag
 from __future__ import annotations
 
 import argparse
-import gzip
 import json
 import os
 import random
@@ -30,7 +29,9 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from bench.judge import Judge  # noqa: E402
 from bench.loader import Fact  # noqa: E402
-from compaction_guard.llm import ClaudeCLI, LLMError, find_claude  # noqa: E402
+from bench.report import load_records, ratio  # noqa: E402
+from compaction_guard.claude_code.state import Session as PluginData  # noqa: E402
+from compaction_guard.llm import ClaudeCLI, find_claude  # noqa: E402
 
 MODEL = "claude-haiku-5-5"
 BLOCK = 5  # turns of one project before the session switches to the other
@@ -154,13 +155,12 @@ class Session:
             if len(reports) != before + 1:
                 raise RuntimeError(f"{self.name}: the plugin wrote no report for this compaction")
             self.budget.spend(reports[-1].get("model_calls") or 0)
-            pending = self.data / "sessions" / self.sid / "pending-repair.txt"
+            pending = PluginData(self.sid, self.data).pending_path
             info.update(report=reports[-1], repair=pending.read_text(encoding="utf-8") if pending.exists() else "")
         return info
 
     def reports(self) -> list:
-        path = self.data / "sessions" / self.sid / "reports.json"
-        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+        return PluginData(self.sid, self.data).reports()
 
 
 def projects(letter: str) -> list:
@@ -283,13 +283,12 @@ def reference(letter: str, repeat: int, start: Session, out: Path, budget: Budge
 
 
 def share(verdicts: list) -> str:
-    return f"{100 * sum(verdicts) / len(verdicts):.0f}% ({sum(verdicts)}/{len(verdicts)})" if verdicts else "-"
+    return ratio(sum(verdicts), len(verdicts))
 
 
 def report(out: Path) -> str:
-    packed = out / "raw.jsonl.gz"  # the published form: one finished piece per line
-    if packed.exists():
-        done = [json.loads(line) for line in gzip.decompress(packed.read_bytes()).decode("utf-8").splitlines()]
+    if (out / "raw.jsonl.gz").exists():  # the published form: one finished piece per line
+        done = load_records(out / "raw.jsonl")
     else:
         done = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob("*.json")) if "-start" not in p.name]
     rows = [dict(r, repeat=d["repeat"]) for d in done for r in d["records"]]
@@ -308,11 +307,17 @@ def report(out: Path) -> str:
                                         share(pick("in_context", arm, 0)), share(pick("in_context", arm, 1)), f"{looked}/{len(mine)}"]) + " |")
     names = sorted({r["project"] for r in rows})
     rng = random.Random(0)
+    tally = {}  # (project, arm, half) -> (facts right, facts asked)
+    for name in names:
+        for arm in ARMS:
+            for half in (None, 0, 1):
+                v = [x for r in rows if r["project"] == name and r["arm"] == arm and half in (None, r["half"]) for x in r["required"].values()]
+                tally[name, arm, half] = sum(v), len(v)
 
     def difference(sample, half):
         def rate(arm):
-            v = [x for n in sample for r in rows if r["project"] == n and r["arm"] == arm and half in (None, r["half"]) for x in r["required"].values()]
-            return sum(v) / len(v)
+            right, total = (sum(column) for column in zip(*(tally[n, arm, half] for n in sample)))
+            return right / total
         return 100 * (rate("plugin") - rate("plain"))
 
     lines += ["", "## Plugin minus plain, required facts right (95% interval over projects)", ""]
@@ -324,7 +329,7 @@ def report(out: Path) -> str:
             verdict = "the plugin helps" if low > 0 else "the plugin hurts" if high < 0 else "no difference shown"
     lines += ["", f"**By the rule in README.md: {verdict}.**", "", "| Project | " + " | ".join(ARMS) + " |", "| --- | --- | --- | --- |"]
     for name in names:
-        lines.append(f"| {name} | " + " | ".join(share([v for r in rows if r["project"] == name and r["arm"] == arm for v in r["required"].values()]) for arm in ARMS) + " |")
+        lines.append(f"| {name} | " + " | ".join(ratio(*tally[name, arm, None]) for arm in ARMS) + " |")
     checks = [c["report"] for d in done for c in d.get("compactions", {}).values() if "report" in c]
     if checks:
         lines += ["", f"The plugin checked {sum(c['checked'] for c in checks)} ledger items over {len(checks)} compactions and found "
@@ -361,8 +366,9 @@ def main() -> None:
                 print("FAILED", *key, repr(error)[:400], flush=True)
     if failed:
         sys.exit("not finished: run the same command again to resume")
-    (out / "summary.md").write_text(report(out), encoding="utf-8")
-    print(report(out))
+    text = report(out)
+    (out / "summary.md").write_text(text, encoding="utf-8")
+    print(text)
 
 
 if __name__ == "__main__":

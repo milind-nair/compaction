@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -113,7 +112,7 @@ class AnthropicLLM(LLM):
         self.effort = effort
         self.timeout: float | None = None  # seconds for one call; None keeps the SDK defaults
 
-    def complete(self, system, prompt, *, schema=None, max_tokens=16000):
+    def _request(self, system: str, prompt: str, schema: dict | None, max_tokens: int) -> dict:
         output_config: dict = {}
         if self.effort:
             output_config["effort"] = self.effort
@@ -127,6 +126,10 @@ class AnthropicLLM(LLM):
         }
         if output_config:
             request["output_config"] = output_config
+        return request
+
+    def complete(self, system, prompt, *, schema=None, max_tokens=16000):
+        request = self._request(system, prompt, schema, max_tokens)
         limit = self._time_limit(self.timeout)
         ends = None if limit is None else time.monotonic() + limit
         try:
@@ -135,17 +138,14 @@ class AnthropicLLM(LLM):
             except Exception as error:
                 # Older models (Haiku 4.5 among them) answer effort with a 400.
                 rejected = getattr(error, "status_code", None) == 400 and "effort" in str(error).lower()
-                if not (rejected and "effort" in output_config):
+                if not (rejected and "effort" in request.get("output_config", {})):
                     raise
                 self.effort = None
                 left = None if ends is None else ends - time.monotonic()
                 too_late = self.deadline is not None and self.deadline - time.monotonic() < 1
                 if too_late or left is not None and left <= 0:
                     raise
-                del output_config["effort"]
-                if not output_config:
-                    del request["output_config"]
-                response = self._create(request, left)
+                response = self._create(self._request(system, prompt, schema, max_tokens), left)
         except Exception as error:  # the SDK's typed errors all mean "no answer" here
             raise LLMError(f"{type(error).__name__}: {error}") from error
         self.usage.record(response.usage.model_dump())

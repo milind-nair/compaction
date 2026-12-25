@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..ledger import Ledger, read_json, write_json
+from ..ledger import Ledger, read_json, write_json, write_text
 
 
 def data_dir() -> Path:
@@ -169,10 +169,7 @@ class Session:
             except FileNotFoundError:
                 pass
             return
-        self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        write_text(path, text)
 
     def _take(self, path: Path) -> str:
         """Claim a pending file. The rename is atomic, so only one hook delivers it."""
