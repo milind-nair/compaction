@@ -177,7 +177,7 @@ def parser_for() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--keep-last", type=int, default=4)
     parser.add_argument(
-        "--summary-ratio", type=float, default=0.25,
+        "--summary-ratio", type=float, default=0.12,
         help="word limit of every summary, as a share of the words the user and assistant say (0: no limit)",
     )
     parser.add_argument("--no-behavior", action="store_true", help="skip the level 1, 2 and 3 detectors")

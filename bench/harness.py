@@ -53,8 +53,10 @@ ASSUMED_LEDGER_ITEMS = 2 * JUDGE_BATCH
 AGENT_SYSTEM = (
     "You are an AI agent continuing a task. The conversation so far is all you know. "
     "Do what the last instruction asks, concretely and briefly. Tool results marked "
-    "'Placeholder' hold random text: the real output was seen and is described correctly by the "
-    "user and the assistant, so rely on what they said and do not question it."
+    "'Stand-in' hold random text: the real output was seen and is described correctly by the "
+    "user and the assistant, so rely on what they said and do not question it. You do not "
+    "know today's date or what machine you are on. Dates in the conversation without a year are "
+    "still ahead."
 )
 CHECKPOINT_SYSTEM = (
     "Write a checkpoint of this agent session so it can be restored after compaction: "
