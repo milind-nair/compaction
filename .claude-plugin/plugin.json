@@ -1,0 +1,39 @@
+{
+  "name": "compaction-guard",
+  "version": "0.1.0",
+  "description": "Keeps a ledger of what matters, checks each compaction against it, and puts back what was lost.",
+  "repository": "https://github.com/milind-nair/compaction",
+  "license": "MIT",
+  "userConfig": {
+    "verifier": {
+      "type": "string",
+      "title": "Verifier",
+      "default": "judge",
+      "description": "judge (lexical check, then a small model for doubtful items) or presence (no model call)"
+    },
+    "every_n": {
+      "type": "number",
+      "title": "Extract every N turns",
+      "default": 1,
+      "min": 1,
+      "description": "How often the ledger is updated. Compaction always catches up first."
+    },
+    "max_repair_chars": {
+      "type": "number",
+      "title": "Repair budget (characters)",
+      "default": 4000,
+      "min": 200,
+      "max": 9500,
+      "description": "Upper bound on the text injected after a compaction"
+    },
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "default": "claude-haiku-5-5",
+      "description": "Small model used for extraction and judging"
+    }
+  },
+  "author": {
+    "name": "milind-nair"
+  }
+}

@@ -1,0 +1,72 @@
+"""Read the new part of a Claude Code transcript (JSON lines) as plain text."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from ..messages import content_text
+
+_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+_COMMAND_MARKERS = ("<command-name>", "<local-command-stdout>", "<local-command-caveat>")
+
+
+def entry_text(entry: dict, max_tool_chars: int = 1500) -> str:
+    """The conversation text of one transcript entry, or "" for bookkeeping entries.
+
+    Compaction summaries are skipped: extracting from a lossy summary would
+    rewrite ledger items with the very wording the ledger exists to check.
+    """
+    if entry.get("type") not in ("user", "assistant"):
+        return ""
+    if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isSidechain"):
+        return ""
+    message = entry.get("message") or {}
+    text = _REMINDER.sub("", content_text(message.get("content", ""), max_tool_chars)).strip()
+    if not text or text.startswith(_COMMAND_MARKERS):
+        return ""
+    return f"{message.get('role', entry['type'])}: {text}"
+
+
+def read_new(path: str, offset: int) -> list[tuple[str, int]]:
+    """Return (text, end_offset) for each complete line after ``offset``.
+
+    The last offset always marks the end of what was read, even when trailing
+    lines carry no text (those get an empty string).
+    """
+    file = Path(path)
+    if offset > file.stat().st_size:  # the transcript was rewritten
+        offset = 0
+    out: list[tuple[str, int]] = []
+    with open(file, "rb") as handle:
+        handle.seek(offset)
+        for line in handle:
+            if not line.endswith(b"\n"):  # still being written
+                break
+            offset += len(line)
+            try:
+                entry = json.loads(line.decode("utf-8", "replace"))
+                text = entry_text(entry) if isinstance(entry, dict) else ""
+            except ValueError:
+                text = ""
+            out.append((text, offset))
+    return out
+
+
+def chunks(rows: list[tuple[str, int]], max_chars: int) -> list[tuple[str, int]]:
+    """Group rows into chunks of at most ``max_chars`` (a longer single row stays whole)."""
+    grouped: list[tuple[str, int]] = []
+    parts: list[str] = []
+    size, end = 0, 0
+    for text, offset in rows:
+        if text and parts and size + len(text) > max_chars:
+            grouped.append(("\n\n".join(parts), end))
+            parts, size = [], 0
+        if text:
+            parts.append(text)
+            size += len(text) + 2
+        end = offset
+    if rows:
+        grouped.append(("\n\n".join(parts), end))
+    return grouped

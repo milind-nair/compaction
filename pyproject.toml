@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "compaction-guard"
+version = "0.1.0"
+description = "Verify what survived context compaction, and repair what did not."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+api = ["anthropic>=1.0; python_version >= '3.10'"]
+dev = ["anthropic>=1.0; python_version >= '3.10'", "pytest>=8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/compaction_guard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests/e2e"]
