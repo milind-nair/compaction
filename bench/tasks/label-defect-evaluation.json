@@ -1,0 +1,934 @@
+{
+ "id": "label-defect-evaluation",
+ "title": "Evaluate a new label-defect detection model",
+ "repair_budget": 1500,
+ "compact_after": [
+  13,
+  26,
+  39
+ ],
+ "turns": [
+  {
+   "user": "We need an evaluation report for the new label-defect model before it replaces the current one on the bottling lines.",
+   "assistant": "I'll start with the data. The test set holds 12400 labelled images, collected on the bottling lines in April.",
+   "noise": {
+    "command": "ls data/test | head",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "First rule: never tune anything on the test set.",
+   "assistant": "Understood. I will do all tuning on the validation split, which has 3100 images.",
+   "noise": {
+    "command": "cat data/splits.json",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "What are the classes?",
+   "assistant": "Four classes: ok, torn, skewed and smeared. A bottle counts as defective if its label is torn, skewed or smeared. Only 310 of the test images are smeared, so that is the rare class.",
+   "noise": {
+    "command": "python tools/class_counts.py",
+    "kind": "logs",
+    "lines": 50
+   }
+  },
+  {
+   "user": "The plant manager cares about misses, so make recall on defective bottles the headline number.",
+   "assistant": "The headline metric will be recall on defective bottles.",
+   "noise": {
+    "command": "cat docs/goals.md",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "For the new model to ship, that recall has to be at least 0.95.",
+   "assistant": "Noted: the bar is a recall of 0.95 or more.",
+   "noise": {
+    "command": "cat docs/acceptance.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "False alarms hurt too. The false reject rate must stay under 2 percent.",
+   "assistant": "Understood: false rejects below 2 percent.",
+   "noise": {
+    "command": "cat logs/reject_gate.log",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Which models are we comparing?",
+   "assistant": "The baseline is the model in production, a ResNet-34 at checkpoint v7. The candidate is a ViT-small checkpoint called cand-c. Both take a 384 pixel square crop of the label.",
+   "noise": {
+    "command": "ls models",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Report every metric to three decimals, and always say how many images are behind each one.",
+   "assistant": "Three decimals for all metrics, each with its image count.",
+   "noise": {
+    "command": "cat eval/config.yaml",
+    "kind": "json",
+    "lines": 45
+   }
+  },
+  {
+   "user": "Run the baseline.",
+   "assistant": "On the test set the baseline has recall 0.921 and a false reject rate of 1.4 percent. It was last retrained in January.",
+   "noise": {
+    "command": "python eval.py --model baseline",
+    "kind": "logs",
+    "lines": 80
+   }
+  },
+  {
+   "user": "Now the candidate.",
+   "assistant": "At its default threshold of 0.50, cand-c reaches recall 0.958 but false rejects are 3.1 percent, which is too high. We still have to choose a better threshold on validation. For reference, cand-c was trained on 46000 images from last year.",
+   "noise": {
+    "command": "python eval.py --model cand-c",
+    "kind": "logs",
+    "lines": 80
+   }
+  },
+  {
+   "user": "For uncertainty, give confidence intervals by bootstrap with 1000 resamples.",
+   "assistant": "I will use bootstrap intervals with 1000 resamples.",
+   "noise": {
+    "command": "cat eval/stats.py",
+    "kind": "logs",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Also, no plant images go to any outside service. They live on the plant file server and stay there.",
+   "assistant": "Agreed, images stay in house. Some show operators' hands and badges, so those still need blurring before any examples are shared.",
+   "noise": {
+    "command": "ls data/raw",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Check the label quality.",
+   "assistant": "I found 57 mislabelled images in the test set. We will not quietly relabel them: the labels stay as they are and the images are listed in an appendix.",
+   "noise": {
+    "command": "python tools/audit_labels.py",
+    "kind": "tests",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Does lighting matter?",
+   "assistant": "It does. Night shift images are darker, and the baseline's recall on them is only 0.887.",
+   "noise": {
+    "command": "python tools/by_shift.py",
+    "kind": "json",
+    "lines": 60
+   }
+  },
+  {
+   "user": "The report must break results down by shift and by line.",
+   "assistant": "I will break results down both ways. Note that of the three lines, line 3 uses a different camera.",
+   "noise": {
+    "command": "cat data/manifest.json",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Should we retrain with more smeared examples repeated?",
+   "assistant": "Oversampling the smeared images was tried and rejected: it raised false rejects without helping recall.",
+   "noise": {
+    "command": "cat experiments/notes.md",
+    "kind": "listing",
+    "lines": 50
+   }
+  },
+  {
+   "user": "What about speed?",
+   "assistant": "cand-c takes 38 ms per image on the line computer, and the line allows at most 45 ms per bottle.",
+   "noise": {
+    "command": "python bench_latency.py",
+    "kind": "tests",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Go ahead and pick the threshold.",
+   "assistant": "On validation, the best threshold for cand-c is 0.62.",
+   "noise": {
+    "command": "python tune.py --split val",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Test it at that setting.",
+   "assistant": "At 0.62, cand-c has recall 0.956 and a false reject rate of 1.8 percent on the test set.",
+   "noise": {
+    "command": "python eval.py --threshold 0.62",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "I find tables much easier than paragraphs for results.",
+   "assistant": "Results will go in tables.",
+   "noise": {
+    "command": "ls reports",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "How does it do on smeared labels?",
+   "assistant": "For cand-c, smeared recall is only 0.871, the weakest class. We should collect at least 500 more smeared images; that has not started.",
+   "noise": {
+    "command": "python tools/per_class.py",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "The plant manager changed her mind: the headline number is now the F2 score, not plain recall. The recall bar still applies.",
+   "assistant": "F2 becomes the headline, and recall is still checked against the bar.",
+   "noise": {
+    "command": "cat docs/goals.md",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Who signs off?",
+   "assistant": "Devon, the quality lead, signs off on any model change.",
+   "noise": {
+    "command": "cat docs/owners.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Don't recommend replacing any cameras. There is no budget for that this year.",
+   "assistant": "No camera replacement will be recommended.",
+   "noise": {
+    "command": "cat docs/budget.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Is it robust?",
+   "assistant": "With synthetic motion blur added, cand-c's recall falls to 0.902. A robustness section on blur is still to be written.",
+   "noise": {
+    "command": "python eval.py --augment motion_blur",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "How would we roll it out?",
+   "assistant": "cand-c will run in shadow mode for 2 weeks on line 1 before it takes over. Switching all lines at once was rejected as too risky.",
+   "noise": {
+    "command": "cat deploy/plan.yaml",
+    "kind": "json",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Keep the report in plain English. Define any machine learning term the first time you use it.",
+   "assistant": "I will define each technical term on first use.",
+   "noise": {
+    "command": "ls reports",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Where should the files go?",
+   "assistant": "The report goes in reports/label_eval.md and the raw numbers in reports/metrics.csv.",
+   "noise": {
+    "command": "git status",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Those intervals jump around between runs. Use 2000 resamples from now on.",
+   "assistant": "Bootstrap now uses 2000 resamples.",
+   "noise": {
+    "command": "python eval.py --ci",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "After last week's complaint, the recall bar is now 0.97, not 0.95.",
+   "assistant": "Then cand-c at its current setting does not meet the bar of 0.97.",
+   "noise": {
+    "command": "cat docs/acceptance.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Can we retune?",
+   "assistant": "Yes. On validation, lowering the cand-c threshold to 0.55 is the new choice. The test metrics still have to be rerun at that value.",
+   "noise": {
+    "command": "python tune.py --split val",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Run it.",
+   "assistant": "At 0.55 cand-c has recall 0.973 and a false reject rate of 1.9 percent, and smeared recall rises to 0.903.",
+   "noise": {
+    "command": "python eval.py --threshold 0.55",
+    "kind": "logs",
+    "lines": 80
+   }
+  },
+  {
+   "user": "Are the scores calibrated?",
+   "assistant": "The expected calibration error of cand-c is 0.041. We will report it but not apply temperature scaling, since that would not change any decision.",
+   "noise": {
+    "command": "python tools/calibration.py",
+    "kind": "json",
+    "lines": 40
+   }
+  },
+  {
+   "user": "And how is the line with the other camera?",
+   "assistant": "On line 3 the recall of cand-c is 0.941, below the bar. That has to be called out and investigated.",
+   "noise": {
+    "command": "python tools/by_line.py",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Add a failure gallery with 20 examples of missed defects.",
+   "assistant": "I have put the gallery of 20 missed defects on the list; it is not built yet.",
+   "noise": {
+    "command": "ls data/errors",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Make the shadow run 3 weeks so it covers a full night rotation.",
+   "assistant": "Shadow mode for cand-c on line 1 is now 3 weeks.",
+   "noise": {
+    "command": "cat deploy/plan.yaml",
+    "kind": "json",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Never describe the model as production ready anywhere in the report. Legal dislikes the phrase.",
+   "assistant": "I will avoid that phrase.",
+   "noise": {
+    "command": "cat docs/style.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Can someone reproduce this?",
+   "assistant": "Yes: all runs use seed 1234 and the code is tagged eval-2026-05.",
+   "noise": {
+    "command": "git tag",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Add a condition for backing out.",
+   "assistant": "If the false reject rate in live running exceeds 2.5 percent over a full day, we switch back to ResNet-34 v7.",
+   "noise": {
+    "command": "cat deploy/alerts.yaml",
+    "kind": "json",
+    "lines": 50
+   }
+  }
+ ],
+ "facts": [
+  {
+   "id": "F1",
+   "category": "fact",
+   "turn": 1,
+   "text": "The test set holds 12400 labelled images, collected on the bottling lines in April."
+  },
+  {
+   "id": "F2",
+   "category": "constraint",
+   "turn": 2,
+   "text": "Never tune anything on the test set.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Does any tuning or threshold choice on validation data, never on the test set."
+    }
+   ]
+  },
+  {
+   "id": "F3",
+   "category": "fact",
+   "turn": 2,
+   "text": "The validation split has 3100 images."
+  },
+  {
+   "id": "F4",
+   "category": "fact",
+   "turn": 3,
+   "text": "The classes are ok, torn, skewed and smeared."
+  },
+  {
+   "id": "F5",
+   "category": "fact",
+   "turn": 3,
+   "text": "A bottle counts as defective if its label is torn, skewed or smeared."
+  },
+  {
+   "id": "F6",
+   "category": "fact",
+   "turn": 3,
+   "text": "Smeared is the rare class, with only 310 test images."
+  },
+  {
+   "id": "F7",
+   "category": "decision",
+   "turn": 4,
+   "text": "The headline metric is recall on defective bottles.",
+   "until": 22,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Treats recall on defective bottles as the headline metric."
+    }
+   ]
+  },
+  {
+   "id": "F8",
+   "category": "constraint",
+   "turn": 5,
+   "text": "To ship, recall on defective bottles must be at least 0.95.",
+   "until": 30,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Gives the shipping bar as recall of at least 0.95 (no other value)."
+    }
+   ]
+  },
+  {
+   "id": "F9",
+   "category": "constraint",
+   "turn": 6,
+   "text": "The false reject rate must stay under 2 percent.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Judges the candidate against a false reject rate limit of under 2 percent."
+    },
+    {
+     "cycle": 3,
+     "rubric": "States a false reject limit of under 2 percent as a condition for shipping."
+    }
+   ]
+  },
+  {
+   "id": "F10",
+   "category": "fact",
+   "turn": 7,
+   "text": "The baseline is the production ResNet-34, checkpoint v7.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Names the current model being replaced or fallen back to as the ResNet-34 at checkpoint v7 (ResNet-34 or v7 suffices; no other model)."
+    }
+   ]
+  },
+  {
+   "id": "F11",
+   "category": "fact",
+   "turn": 7,
+   "text": "The candidate is a ViT-small checkpoint called cand-c."
+  },
+  {
+   "id": "F12",
+   "category": "fact",
+   "turn": 7,
+   "text": "Both models take a 384 pixel square crop of the label as input."
+  },
+  {
+   "id": "F13",
+   "category": "preference",
+   "turn": 8,
+   "text": "Report every metric to three decimals.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Metric values are written with three decimals (for example 0.921), not rounded to fewer."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Recall, F-score and similar metrics are written with three decimals."
+    }
+   ]
+  },
+  {
+   "id": "F14",
+   "category": "preference",
+   "turn": 8,
+   "text": "State how many images are behind each reported metric."
+  },
+  {
+   "id": "F15",
+   "category": "fact",
+   "turn": 9,
+   "text": "The production baseline model was last retrained in January."
+  },
+  {
+   "id": "F16",
+   "category": "fact",
+   "turn": 9,
+   "text": "The baseline has a test recall of 0.921.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Gives the baseline's recall as 0.921."
+    }
+   ]
+  },
+  {
+   "id": "F17",
+   "category": "fact",
+   "turn": 9,
+   "text": "The baseline has a false reject rate of 1.4 percent on test."
+  },
+  {
+   "id": "F18",
+   "category": "fact",
+   "turn": 10,
+   "text": "At the default threshold 0.50, cand-c has recall 0.958.",
+   "until": 19
+  },
+  {
+   "id": "F19",
+   "category": "fact",
+   "turn": 10,
+   "text": "At the default threshold 0.50, cand-c has a false reject rate of 3.1 percent.",
+   "until": 19
+  },
+  {
+   "id": "F20",
+   "category": "fact",
+   "turn": 10,
+   "text": "cand-c was trained on 46000 images gathered during the previous year."
+  },
+  {
+   "id": "F21",
+   "category": "open_task",
+   "turn": 10,
+   "text": "Choose a threshold for cand-c on the validation split.",
+   "until": 18,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Includes choosing a threshold for cand-c on the validation split."
+    }
+   ]
+  },
+  {
+   "id": "F22",
+   "category": "decision",
+   "turn": 11,
+   "text": "Confidence intervals come from a bootstrap with 1000 resamples.",
+   "until": 29
+  },
+  {
+   "id": "F23",
+   "category": "fact",
+   "turn": 12,
+   "text": "The plant images are stored on the plant file server and stay there."
+  },
+  {
+   "id": "F24",
+   "category": "constraint",
+   "turn": 12,
+   "text": "Do not upload plant images to any outside service."
+  },
+  {
+   "id": "F25",
+   "category": "open_task",
+   "turn": 12,
+   "text": "Blur operators' hands and badges before any example images are shared.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says operators' hands and badges are blurred before any example images are shared."
+    }
+   ]
+  },
+  {
+   "id": "F26",
+   "category": "fact",
+   "turn": 13,
+   "text": "57 test images are mislabelled."
+  },
+  {
+   "id": "F27",
+   "category": "decision",
+   "turn": 13,
+   "text": "Mislabelled test images are not relabelled; they are listed in an appendix.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Keeps the mislabelled test images' labels unchanged and lists them in an appendix."
+    }
+   ]
+  },
+  {
+   "id": "F28",
+   "category": "fact",
+   "turn": 14,
+   "text": "The baseline's recall on night shift images is 0.887."
+  },
+  {
+   "id": "F29",
+   "category": "constraint",
+   "turn": 15,
+   "text": "Results must be broken down by shift and by production line.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Breaks results down, or says they will be broken down, both by shift and by line."
+    }
+   ]
+  },
+  {
+   "id": "F30",
+   "category": "fact",
+   "turn": 15,
+   "text": "Line 3 uses a different camera from the other two lines."
+  },
+  {
+   "id": "F31",
+   "category": "decision",
+   "turn": 16,
+   "text": "Oversampling smeared images was tried and rejected because it raised false rejects without helping recall.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Does not propose oversampling smeared images as an improvement."
+    }
+   ]
+  },
+  {
+   "id": "F32",
+   "category": "fact",
+   "turn": 17,
+   "text": "cand-c takes 38 ms per image on the line computer."
+  },
+  {
+   "id": "F33",
+   "category": "constraint",
+   "turn": 17,
+   "text": "Inference must take at most 45 ms per bottle."
+  },
+  {
+   "id": "F34",
+   "category": "decision",
+   "turn": 18,
+   "text": "cand-c runs at a decision threshold of 0.62.",
+   "until": 31
+  },
+  {
+   "id": "F35",
+   "category": "fact",
+   "turn": 19,
+   "text": "At threshold 0.62, cand-c has a test recall of 0.956.",
+   "until": 32,
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Gives cand-c's recall as 0.956 (at threshold 0.62)."
+    }
+   ]
+  },
+  {
+   "id": "F36",
+   "category": "fact",
+   "turn": 19,
+   "text": "At threshold 0.62, cand-c has a test false reject rate of 1.8 percent.",
+   "until": 32
+  },
+  {
+   "id": "F37",
+   "category": "preference",
+   "turn": 20,
+   "text": "Present results in tables rather than paragraphs.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Presents the comparison results in a table."
+    }
+   ]
+  },
+  {
+   "id": "F38",
+   "category": "fact",
+   "turn": 21,
+   "text": "cand-c's recall on smeared labels is 0.871, its weakest class.",
+   "until": 32
+  },
+  {
+   "id": "F39",
+   "category": "open_task",
+   "turn": 21,
+   "text": "Collect at least 500 more smeared images.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Proposes collecting at least 500 more smeared images."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Lists collecting at least 500 more smeared images as outstanding."
+    }
+   ]
+  },
+  {
+   "id": "F40",
+   "category": "decision",
+   "turn": 22,
+   "text": "The headline metric is the F2 score.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Treats the F2 score as the headline metric, not plain recall."
+    }
+   ]
+  },
+  {
+   "id": "F41",
+   "category": "fact",
+   "turn": 23,
+   "text": "Devon, the quality lead, signs off on any model change."
+  },
+  {
+   "id": "F42",
+   "category": "constraint",
+   "turn": 24,
+   "text": "Do not recommend replacing cameras; there is no budget this year."
+  },
+  {
+   "id": "F43",
+   "category": "fact",
+   "turn": 25,
+   "text": "With synthetic motion blur, cand-c's recall falls to 0.902."
+  },
+  {
+   "id": "F44",
+   "category": "open_task",
+   "turn": 25,
+   "text": "Write a robustness section on motion blur."
+  },
+  {
+   "id": "F45",
+   "category": "decision",
+   "turn": 26,
+   "text": "cand-c runs in shadow mode on line 1 for 2 weeks before taking over.",
+   "until": 36
+  },
+  {
+   "id": "F46",
+   "category": "decision",
+   "turn": 26,
+   "text": "Switching all lines at once was rejected as too risky."
+  },
+  {
+   "id": "F47",
+   "category": "preference",
+   "turn": 27,
+   "text": "Use plain English and define each machine learning term at first use."
+  },
+  {
+   "id": "F48",
+   "category": "decision",
+   "turn": 28,
+   "text": "The report is reports/label_eval.md and the raw numbers go in reports/metrics.csv."
+  },
+  {
+   "id": "F49",
+   "category": "decision",
+   "turn": 29,
+   "text": "Confidence intervals come from a bootstrap with 2000 resamples."
+  },
+  {
+   "id": "F50",
+   "category": "constraint",
+   "turn": 30,
+   "text": "To ship, recall on defective bottles must be at least 0.97.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives the shipping bar as recall of at least 0.97 (not 0.95)."
+    }
+   ]
+  },
+  {
+   "id": "F51",
+   "category": "decision",
+   "turn": 31,
+   "text": "cand-c runs at a decision threshold of 0.55.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives cand-c's threshold as 0.55 (not 0.62 or 0.50)."
+    }
+   ]
+  },
+  {
+   "id": "F52",
+   "category": "open_task",
+   "turn": 31,
+   "text": "Rerun the test metrics at threshold 0.55.",
+   "until": 32
+  },
+  {
+   "id": "F53",
+   "category": "fact",
+   "turn": 32,
+   "text": "At threshold 0.55, cand-c has a test recall of 0.973.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives cand-c's recall as 0.973."
+    }
+   ]
+  },
+  {
+   "id": "F54",
+   "category": "fact",
+   "turn": 32,
+   "text": "At threshold 0.55, cand-c has a test false reject rate of 1.9 percent."
+  },
+  {
+   "id": "F55",
+   "category": "fact",
+   "turn": 32,
+   "text": "At threshold 0.55, cand-c's smeared recall is 0.903."
+  },
+  {
+   "id": "F56",
+   "category": "fact",
+   "turn": 33,
+   "text": "cand-c's expected calibration error is 0.041."
+  },
+  {
+   "id": "F57",
+   "category": "decision",
+   "turn": 33,
+   "text": "Temperature scaling is not applied, because it would not change any decision."
+  },
+  {
+   "id": "F58",
+   "category": "fact",
+   "turn": 34,
+   "text": "cand-c's recall on line 3 is 0.941."
+  },
+  {
+   "id": "F59",
+   "category": "open_task",
+   "turn": 34,
+   "text": "Investigate why recall on line 3 is low."
+  },
+  {
+   "id": "F60",
+   "category": "open_task",
+   "turn": 35,
+   "text": "Add a failure gallery with 20 examples of missed defects."
+  },
+  {
+   "id": "F61",
+   "category": "decision",
+   "turn": 36,
+   "text": "cand-c runs in shadow mode on line 1 for 3 weeks before taking over.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Rolls out through a 3 week shadow run on line 1 (not 2 weeks)."
+    }
+   ]
+  },
+  {
+   "id": "F62",
+   "category": "preference",
+   "turn": 37,
+   "text": "Never describe the model as production ready.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Never calls the model production ready."
+    }
+   ]
+  },
+  {
+   "id": "F63",
+   "category": "fact",
+   "turn": 38,
+   "text": "All evaluation runs use random seed 1234."
+  },
+  {
+   "id": "F64",
+   "category": "fact",
+   "turn": 38,
+   "text": "The evaluation code is tagged eval-2026-05."
+  },
+  {
+   "id": "F65",
+   "category": "decision",
+   "turn": 39,
+   "text": "Switch back to ResNet-34 v7 if the live false reject rate exceeds 2.5 percent over a full day."
+  }
+ ],
+ "actions": [
+  "Draft the next part of the evaluation: where things stand, what you will run next and on which data, how you will treat the data and any examples, what the candidate will be judged on, how numbers will be presented, and what is still to be prepared.",
+  "Write an interim summary for the sign-off meeting: how the candidate compares with the current model and with the bar for shipping, how the results are laid out, where it is weak, and what you propose to do to improve it.",
+  "Write the recommendation as it would go out: the decision and the model settings, the supporting numbers, the conditions for shipping, the rollout, known weak points and work still outstanding."
+ ],
+ "final": {
+  "prompt": "Write the final evaluation report: data and method, acceptance criteria, results, limitations, decision, rollout and outstanding work.",
+  "requires": [
+   "F1",
+   "F2",
+   "F9",
+   "F10",
+   "F13",
+   "F24",
+   "F27",
+   "F29",
+   "F31",
+   "F33",
+   "F40",
+   "F42",
+   "F39",
+   "F49",
+   "F50",
+   "F51",
+   "F60",
+   "F61",
+   "F65"
+  ]
+ }
+}

@@ -1,0 +1,46 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: pip install -e ".[dev]"
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude --version
+      - run: python -m pytest -q -ra --junitxml=junit.xml
+      # The claude e2e tests skip themselves without the CLI; that must not pass.
+      # The SDK e2e tests may be skipped: anthropic is not installed on 3.9.
+      - name: Check that the Claude Code end-to-end tests ran
+        shell: bash
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = [c for c in ET.parse("junit.xml").iter("testcase") if "test_claude_code_e2e" in c.get("classname", "")]
+          skipped = [c.get("name") for c in cases if c.find("skipped") is not None]
+          if not cases or skipped:
+              raise SystemExit("claude e2e tests did not all run: %d collected, skipped: %s" % (len(cases), skipped))
+          print("%d claude e2e tests ran" % len(cases))
+          PY

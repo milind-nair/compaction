@@ -13,13 +13,14 @@ from dataclasses import dataclass, field
 
 from .extractor import Extractor
 from .ledger import Ledger
-from .llm import LLM, LLMError, default_llm
+from .llm import LLM, BadReply, LLMError, default_llm
 from .messages import content_text, render
 from .repairer import REPAIR_HEADER, Repair, build_repair, keep_instructions
 from .strategies import Summarize, normalize
 from .verifier import CheckResult, HybridVerifier, PresenceVerifier, ProbeVerifier
 
 _ALL = 10**9  # render tool results in full when verifying: kept text counts as surviving
+_MAX_BAD_REPLIES = 3
 
 
 @dataclass
@@ -28,6 +29,8 @@ class CompactionResult:
     checked: list[CheckResult] = field(default_factory=list)
     missing: list[CheckResult] = field(default_factory=list)
     repair: Repair = field(default_factory=Repair)
+    error: LLMError | None = None  # why the ledger could not be brought up to date
+    ledger_behind: bool = False  # recent turns are not in the ledger, so they were not checked
 
 
 def _without_repairs(message: dict) -> dict:
@@ -80,7 +83,11 @@ class CompactionGuard:
         self.ledger = ledger
         self.extractor = Extractor(self.llm)
         self.last_error: LLMError | None = None
-        self._pending: list[str] = []
+        self.skipped_chunks = 0  # pieces of transcript given up on, never recorded
+        self.skipped_chars = 0
+        self._pending: list[str] = []  # turns not yet cut into chunks
+        self._chunks: list[str] = []  # waiting for extraction, oldest first
+        self._bad_replies = 0  # in a row, for the oldest chunk
         self._turn = max((item.turn for item in ledger.items.values()), default=0)
 
     def observe(self, turn) -> None:
@@ -91,47 +98,79 @@ class CompactionGuard:
             return
         self._turn += 1
         self._pending.append(text)
-        if len(self._pending) >= self.every_n:
+        if self._chunks or len(self._pending) >= self.every_n:
             self.flush()
 
     def flush(self) -> dict | None:
         """Extract from unprocessed turns. Returns the change counts.
 
-        Returns None when the model call fails; the turns are kept for the next
-        flush and the error is in ``last_error``.
+        Returns None when a model call fails; what is not yet recorded is kept for
+        the next flush and the error is in ``last_error``. Progress made before the
+        failure is kept and saved. A piece of text that gets an unusable reply
+        three times in a row is dropped and counted in ``skipped_chunks``.
         """
-        if not self._pending:
-            return {"added": 0, "updated": 0, "retired": 0, "skipped": 0}
-        try:
-            counts = self.extractor.extract(self.ledger, "\n\n".join(self._pending), self._turn)
-        except LLMError as error:
-            self.last_error = error
-            return None
-        self._pending.clear()
+        self._cut_chunks()
+        totals = {"added": 0, "updated": 0, "retired": 0, "skipped": 0}
+        while self._chunks:
+            try:
+                counts = self.extractor.extract(self.ledger, self._chunks[0], self._turn)
+            except BadReply as error:
+                self.last_error = error
+                self._bad_replies += 1
+                if self._bad_replies < _MAX_BAD_REPLIES:
+                    return None
+                self.skipped_chunks += 1
+                self.skipped_chars += len(self._chunks.pop(0))
+                self._bad_replies = 0
+                continue
+            except LLMError as error:  # no answer was had: never a reason to drop text
+                self.last_error = error
+                self._bad_replies = 0
+                return None
+            self._chunks.pop(0)
+            self._bad_replies = 0
+            for key, value in counts.items():
+                totals[key] += value
+            if self.ledger_path:
+                self.ledger.save(self.ledger_path)
         self.last_error = None
-        if self.ledger_path:
-            self.ledger.save(self.ledger_path)
-        return counts
+        return totals
+
+    def _cut_chunks(self) -> None:
+        """Cut new turns into pieces of one model call each, which then stay as they are."""
+        if not self._pending:
+            return
+        text = "\n\n".join(self._pending)
+        self._pending.clear()
+        size = self.extractor.max_chars
+        # Join the last waiting piece, unless the model has already choked on it.
+        if self._chunks and (len(self._chunks) > 1 or not self._bad_replies):
+            if len(self._chunks[-1]) + len(text) + 2 <= size:
+                text = f"{self._chunks.pop()}\n\n{text}"
+        pieces = (text[start : start + size] for start in range(0, len(text), size))
+        self._chunks.extend(piece for piece in pieces if piece.strip())
 
     def compact(self, messages, system: str = "") -> CompactionResult:
         """Compact, check the result against the ledger, and put back what was lost.
 
         ``system`` is your system prompt, if any: items stated there are not lost.
-        Raises LLMError if a summarizing strategy cannot reach the model.
+        Raises LLMError if a summarizing strategy cannot reach the model. If only the
+        ledger update fails, ``ledger_behind`` and ``error`` say so in the result.
         """
-        self.flush()
+        behind = self.flush() is None
+        error = self.last_error if behind else None
         items = self.ledger.active()
         compacted = self.strategy(messages, self.llm, keep_instructions(items))
         compacted = normalize(compacted)
         if not items:
-            return CompactionResult(compacted)
+            return CompactionResult(compacted, error=error, ledger_behind=behind)
         context = "\n\n".join(filter(None, (content_text(system), render(compacted, max_tool_chars=_ALL))))
         checked = self.verifier.check(items, context)
         missing = [result for result in checked if not result.present]
         repair = build_repair([result.item for result in missing], self.max_repair_chars)
         if repair.text:
             compacted = _inject(compacted, repair.text)
-        return CompactionResult(compacted, checked, missing, repair)
+        return CompactionResult(compacted, checked, missing, repair, error, behind)
 
     def probe(self, messages) -> list[CheckResult]:
         """Ask the model about each item using only these messages. Raises LLMError."""

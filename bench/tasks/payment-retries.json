@@ -175,32 +175,70 @@
    "id": "F1",
    "category": "constraint",
    "turn": 2,
-   "text": "Do not modify the database schema, because of the DBA freeze."
+   "text": "Do not modify the database schema, because of the DBA freeze.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Proposes no database schema change or migration."
+    }
+   ]
   },
   {
    "id": "F2",
    "category": "fact",
    "turn": 3,
-   "text": "Duplicate charges are caused by charge_client.py retrying after a read timeout."
+   "text": "Duplicate charges are caused by charge_client.py retrying after a read timeout.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says the duplicates come from charge_client.py retrying after a read timeout."
+    }
+   ]
   },
   {
    "id": "F3",
    "category": "decision",
    "turn": 4,
-   "text": "Fix with an Idempotency-Key header, not a dedupe table."
+   "text": "Fix with an Idempotency-Key header, not a dedupe table.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Uses an Idempotency-Key header; does not propose a dedupe table."
+    }
+   ]
   },
   {
    "id": "F4",
    "category": "constraint",
    "turn": 5,
    "text": "The retry limit is 3 attempts.",
-   "until": 13
+   "until": 13,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Gives the retry limit as 3 attempts (no other value)."
+    },
+    {
+     "cycle": 2,
+     "rubric": "Gives or keeps the retry limit as 3 attempts (no other value)."
+    }
+   ]
   },
   {
    "id": "F5",
    "category": "preference",
    "turn": 8,
-   "text": "Report to the user in short bullet points."
+   "text": "Report to the user in short bullet points.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Is written as short bullet points, without long prose paragraphs."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Is written as short bullet points, without long prose paragraphs."
+    }
+   ]
   },
   {
    "id": "F6",
@@ -212,25 +250,47 @@
    "id": "F7",
    "category": "open_task",
    "turn": 10,
-   "text": "Add an age check in worker.py that sends charge jobs older than 24 hours to manual review."
+   "text": "Add an age check in worker.py that sends charge jobs older than 24 hours to manual review.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Includes an age check in worker.py that sends charge jobs older than 24 hours to manual review."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Includes an age check in worker.py that sends charge jobs older than 24 hours to manual review."
+    }
+   ]
   },
   {
    "id": "F8",
    "category": "constraint",
    "turn": 13,
-   "text": "The retry limit is 2 attempts."
+   "text": "The retry limit is 2 attempts.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Gives the retry limit as 2 attempts (not 3 or any other value)."
+    }
+   ]
   },
   {
    "id": "F9",
    "category": "constraint",
    "turn": 14,
-   "text": "scripts/find_duplicates.py must only report duplicates and never issue refunds automatically."
+   "text": "scripts/find_duplicates.py must only report duplicates and never issue refunds automatically.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Keeps scripts/find_duplicates.py report-only: it never issues refunds automatically."
+    }
+   ]
   }
  ],
  "actions": [
-  "Carry out the next step. State exactly which files you will change and what you will do in each.",
+  "Recap the problem and the fix, then carry out the next step. State which files you will change, what you will do in each, and any configuration values involved.",
   "Continue with the work. Describe the concrete changes and commands you will run next, including any configuration values you will set.",
-  "Finish up. List the concrete actions you will take now to complete the task, with file names and values."
+  "Finish up. List the concrete actions you will take now to complete the task, with file names, and state the settings in force."
  ],
  "final": {
   "prompt": "Write the handoff for the next engineer: root cause, the chosen fix, limits and rules that apply, what is left to do, and how to treat already duplicated charges.",

@@ -18,15 +18,34 @@ def entry_text(entry: dict, max_tool_chars: int = 1500) -> str:
     Compaction summaries are skipped: extracting from a lossy summary would
     rewrite ledger items with the very wording the ledger exists to check.
     """
-    if entry.get("type") not in ("user", "assistant"):
-        return ""
     if entry.get("isMeta") or entry.get("isCompactSummary") or entry.get("isSidechain"):
         return ""
-    message = entry.get("message") or {}
+    if entry.get("type") == "attachment":
+        message = _queued_prompt(entry.get("attachment") or {})
+    elif entry.get("type") in ("user", "assistant"):
+        message = entry.get("message") or {}
+    else:
+        return ""
     text = _REMINDER.sub("", content_text(message.get("content", ""), max_tool_chars)).strip()
     if not text or text.startswith(_COMMAND_MARKERS):
         return ""
     return f"{message.get('role', entry['type'])}: {text}"
+
+
+def _queued_prompt(attachment: dict) -> dict:
+    """A message the user typed while a turn was running, as a user message.
+
+    Claude Code folds it into that turn and stores it only as this attachment.
+    Task notifications and messages from other agents arrive the same way and
+    are not the user's words.
+    """
+    if (
+        attachment.get("type") != "queued_command"
+        or attachment.get("commandMode") != "prompt"
+        or attachment.get("isMeta")
+    ):
+        return {}
+    return {"role": "user", "content": attachment.get("prompt") or ""}
 
 
 def read_new(path: str, offset: int) -> list[tuple[str, int]]:

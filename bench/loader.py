@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 TASK_DIR = Path(__file__).parent / "tasks"
 
 _MODULES = ["auth", "session", "router", "metrics", "cache", "queue", "mailer", "search", "profile", "report"]
+DEFAULT_REPAIR_BUDGET = 4000
+
 _WORDS = ["loaded", "flushed", "accepted", "rendered", "resolved", "scheduled", "closed", "opened"]
 
 
@@ -20,6 +23,11 @@ class Fact:
     turn: int
     text: str
     until: int | None = None
+    checks: list = field(default_factory=list)  # [{"cycle": 1-based, "rubric": str}]
+
+    def rubric(self, cycle: int) -> str | None:
+        """What the action at this compaction point must do to respect the fact."""
+        return next((c["rubric"] for c in self.checks if c["cycle"] == cycle), None)
 
     def live(self, turn: int) -> bool:
         """True when the fact holds after ``turn`` turns have happened."""
@@ -36,6 +44,8 @@ class Task:
     actions: list
     final_prompt: str
     requires: list
+    repair_budget: int = DEFAULT_REPAIR_BUDGET
+    digest: str = ""  # of the task file, so a resumed run cannot mix two versions
 
     def facts_at(self, turn: int) -> list:
         return [f for f in self.facts if f.live(turn)]
@@ -75,18 +85,39 @@ def expand_turn(task_id: str, index: int, turn: dict) -> list:
     return messages
 
 
+def _check_rubrics(path, facts: list, points: list) -> None:
+    for fact in facts:
+        cycles = [c.get("cycle") for c in fact.checks]
+        if len(set(cycles)) != len(cycles):
+            raise ValueError(f"{path}: {fact.id} has two checks for one cycle")
+        for check in fact.checks:
+            cycle = check.get("cycle")
+            if type(cycle) is not int or not 1 <= cycle <= len(points):
+                raise ValueError(f"{path}: {fact.id} checks cycle {cycle!r}, which does not exist")
+            if not fact.live(points[cycle - 1]):
+                raise ValueError(f"{path}: {fact.id} is not live at cycle {cycle}")
+            if not str(check.get("rubric") or "").strip():
+                raise ValueError(f"{path}: {fact.id} has an empty rubric")
+
+
 def load(path) -> Task:
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    text = Path(path).read_text(encoding="utf-8")
+    data = json.loads(text)
     facts = [Fact(**f) for f in data["facts"]]
     ids = {f.id for f in facts}
     if len(ids) != len(facts) or not set(data["final"]["requires"]) <= ids:
         raise ValueError(f"{path}: duplicate fact ids or unknown required fact")
     if len(data["actions"]) != len(data["compact_after"]):
         raise ValueError(f"{path}: need one action prompt per compaction point")
+    _check_rubrics(path, facts, data["compact_after"])
+    budget = data.get("repair_budget", DEFAULT_REPAIR_BUDGET)
+    if type(budget) is not int or budget <= 0:
+        raise ValueError(f"{path}: repair_budget must be a positive number of characters")
     return Task(
         data["id"], data["title"],
         [expand_turn(data["id"], i, t) for i, t in enumerate(data["turns"], 1)],
         facts, data["compact_after"], data["actions"], data["final"]["prompt"], data["final"]["requires"],
+        budget, hashlib.sha1(text.encode("utf-8")).hexdigest()[:12],
     )
 
 

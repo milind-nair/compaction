@@ -1,37 +1,54 @@
-"""Run one task under one compaction arm and score it against the hand-written facts."""
+"""Run one task under one compaction arm and record what the judge and detectors saw."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import asdict
 
 from compaction_guard.behavior import BehaviorChecker
-from compaction_guard.guard import CompactionGuard
-from compaction_guard.ledger import Item
-from compaction_guard.llm import LLMError
+from compaction_guard.extractor import Extractor
+from compaction_guard.guard import CompactionGuard, _inject
+from compaction_guard.ledger import Item, Ledger
 from compaction_guard.messages import render
-from compaction_guard.strategies import MaskObservations, StructuredState, Summarize, Truncate
-from compaction_guard.verifier import PresenceVerifier
+from compaction_guard.repairer import build_repair, keep_instructions
+from compaction_guard.strategies import MaskObservations, StructuredState, Summarize, Truncate, normalize
+from compaction_guard.verifier import JUDGE_BATCH, PresenceVerifier, ProbeVerifier
 
 from .judge import Judge
 from .loader import Task
 
 ARMS = {
-    "none": "no compaction (upper bound)",
+    "none": "no compaction (the reference for genuine failures)",
     "truncation": "keep only the latest messages",
     "observation_masking": "blank out older tool results",
-    "summarization": "model-written summary",
     "structured_state": "summary as fixed state fields",
     "checkpoint_restore": "open-loop checkpoint and restore (our emulation of the pattern, not a third-party plugin)",
-    "verify_repair": "summarization plus verify-and-repair (this project)",
+    "summarization": "summary; no steering, no repair",
+    "steer_only": "summary steered by the ledger; no repair",
+    "reinject_all": "summary, then the whole ledger re-injected without checking; no steering",
+    "steer_reinject": "steered summary, then the whole ledger re-injected without checking",
+    "verify_only": "summary, then verify and repair; no steering",
+    "verify_repair": "steered summary, then verify and repair (the shipped configuration)",
 }
-_STRATEGIES = {
+STEERED = ("steer_only", "steer_reinject", "verify_repair")
+BLIND = ("reinject_all", "steer_reinject")
+VERIFIED = ("verify_only", "verify_repair")
+LEDGER_ARMS = ("steer_only", "reinject_all", "steer_reinject", "verify_only", "verify_repair")
+# Compacted arms with no repair: the ones where the three detectors are compared.
+DETECTION_ARMS = (
+    "truncation", "observation_masking", "structured_state", "checkpoint_restore",
+    "summarization", "steer_only",
+)
+DETECTORS = ("level1", "level2", "level3")
+_BASELINES = {
     "truncation": Truncate,
     "observation_masking": MaskObservations,
-    "summarization": Summarize,
     "structured_state": StructuredState,
+    "summarization": Summarize,
 }
-# Arms that lose content and do not repair it: the ones where loss detectors are compared.
-DETECTION_ARMS = tuple(_STRATEGIES) + ("checkpoint_restore",)
+# The dry run cannot know how large a ledger will get; it assumes at most this many items.
+ASSUMED_LEDGER_ITEMS = 2 * JUDGE_BATCH
 
 AGENT_SYSTEM = (
     "You are an AI agent continuing a task. The conversation so far is all you know. "
@@ -55,143 +72,232 @@ def _context(messages) -> str:
     return render(messages, max_tool_chars=_ALL)
 
 
-def _without_new_repair(messages: list, text: str) -> list:
-    """Undo this compaction's injection. An identical earlier repair block stays."""
-    index = len(messages) - 1 if messages[-1].get("role") == "user" else 0
-    content = messages[index].get("content")
-    if not (isinstance(content, list) and content and content[-1].get("text") == text):
-        raise ValueError("the injected repair block was not where the guard puts it")
-    return messages[:index] + [dict(messages[index], content=content[:-1])] + messages[index + 1 :]
-
-
 def _usage(llm) -> dict:
     return asdict(llm.usage)
 
 
-def _ask(llm, messages, instruction: str) -> str:
-    return llm.complete(
-        AGENT_SYSTEM, f"<conversation>\n{_context(messages)}\n</conversation>\n\n{instruction}"
-    )
+def _describe(error: Exception) -> str:
+    return str(error) or type(error).__name__
 
 
-def _detect(probe_llm, agent_llm, facts, context, history, action_prompt, truth) -> dict:
-    """Level 1 and level 3 look for the same losses; ``truth`` is what was really lost."""
-    items = [Item(f.id, f.category, f.text, f.turn) for f in facts]
-    level1 = {r.item.id: not r.present for r in PresenceVerifier().check(items, context)}
-    actions = _ask(agent_llm, history, action_prompt)
-    level3 = {r.item.id: not r.present for r in BehaviorChecker(probe_llm).check(items, actions)}
-    return {
-        "actions": actions,
-        "facts": {f.id: {"lost": not truth[f.id], "level1": level1[f.id], "level3": level3[f.id]} for f in facts},
+def unsteered(strategy):
+    """The same strategy, deaf to the ledger's instructions."""
+    return lambda messages, llm, instructions="": strategy(messages, llm)
+
+
+def active_items(snapshot: dict) -> list:
+    return Ledger.from_dict(snapshot).active()
+
+
+def extract_ledger(task: Task, make_llm, make_judge) -> dict:
+    """Build the ledger once, turn by turn, and snapshot it at each compaction point.
+
+    Every ledger arm of this (task, repeat) reads these snapshots, so they differ only
+    in what they do with it. Only the scripted turns are seen, never a repair.
+    """
+    llm = make_llm()
+    record: dict = {
+        "kind": "extraction", "task": task.id, "task_hash": task.digest,
+        "budget": task.repair_budget, "snapshots": {}, "overflow": {}, "error": None,
     }
+    try:
+        guard = CompactionGuard(llm, verify="presence")  # used only to observe turns
+        end = len(task.turns)
+        for number, turn in enumerate(task.turns, 1):
+            guard.observe(turn)
+            if number not in task.compact_after and number != end:
+                continue
+            if guard.flush() is None:
+                raise guard.last_error
+            record["snapshots"][str(number)] = guard.ledger.to_dict()
+            dropped = build_repair(guard.ledger.active(), task.repair_budget).dropped
+            record["overflow"][str(number)] = len(dropped)
+    except Exception as error:  # recorded, never guessed at
+        record["error"] = _describe(error)
+    blob = json.dumps(record["snapshots"], sort_keys=True).encode("utf-8")
+    record["ledger_id"] = hashlib.sha1(blob).hexdigest()[:12]
+    record["extraction_usage"] = _usage(llm)
+    if not record["error"]:
+        score_ledger(task, record, make_judge)
+    return record
+
+
+def score_ledger(task: Task, record: dict, make_judge) -> dict:
+    """Extractor recall against the hand facts, and precision against the transcript."""
+    llm = make_judge()
+    record.pop("quality", None)
+    record.pop("quality_error", None)
+    end = len(task.turns)
+    items = active_items(record["snapshots"][str(end)])
+    try:
+        judge = Judge(llm)
+        transcript = _context([m for turn in task.turns for m in turn])
+        record["quality"] = {
+            "recall": judge.in_context(task.facts_at(end), "\n".join(i.text for i in items)),
+            "precision": judge.supported(items, transcript),
+            "items": {i.id: i.text for i in items},
+        }
+    except Exception as error:
+        record["quality_error"] = _describe(error)
+    record["judge_usage"] = _usage(llm)
+    return record
+
+
+def _compact(arm: str, history: list, llm, snapshot: dict | None, budget: int, keep_last: int):
+    """One compaction of ``history`` under ``arm``: the new messages and what was injected."""
+    info = {"injected_text": "", "dropped": 0, "lexical_fallbacks": 0}
+    if arm == "none":
+        return history, info
+    if arm == "checkpoint_restore":
+        checkpoint = llm.complete(CHECKPOINT_SYSTEM, f"<transcript>\n{_context(history)}\n</transcript>")
+        compacted = Summarize(keep_last)(history, llm, PRESERVE_GUIDANCE)
+        return compacted + [{"role": "user", "content": f"{CHECKPOINT_HEADER}\n{checkpoint}"}], info
+    if arm in _BASELINES:
+        return _BASELINES[arm](keep_last)(history, llm), info
+
+    strategy = Summarize(keep_last)
+    if arm not in STEERED:
+        strategy = unsteered(strategy)
+    if arm in VERIFIED:
+        guard = CompactionGuard(
+            llm, strategy, verify="judge", max_repair_chars=budget, ledger=Ledger.from_dict(snapshot)
+        )
+        result = guard.compact(history)
+        if result.checked and not any(r.method == "judge" for r in result.checked):
+            raise RuntimeError("the verifier got no verdict from the model")
+        info["lexical_fallbacks"] = sum(r.method != "judge" for r in result.checked)
+        repair, compacted = result.repair, result.messages
+    else:
+        items = active_items(snapshot)
+        compacted = normalize(strategy(history, llm, keep_instructions(items)))
+        if arm not in BLIND:
+            return compacted, info
+        repair = build_repair(items, budget)
+        if repair.text:
+            compacted = _inject(compacted, repair.text)
+    info.update(injected_text=repair.text, dropped=len(repair.dropped))
+    return compacted, info
+
+
+def _detect(probe_llm, facts: list, context: str, action: str) -> dict:
+    """detector -> fact id -> flagged as lost or broken. None of them sees a rubric."""
+    items = [Item(f.id, f.category, f.text, f.turn) for f in facts]
+    results = (
+        PresenceVerifier().check(items, context),
+        ProbeVerifier(probe_llm).check(items, context),
+        BehaviorChecker(probe_llm).check(items, action),
+    )
+    return {name: {r.item.id: not r.present for r in found} for name, found in zip(DETECTORS, results)}
 
 
 def run_arm(
     task: Task,
     arm: str,
     make_llm,
-    judge: Judge,
+    make_judge,
     *,
+    ledger: dict | None = None,
     keep_last: int = 4,
-    max_repair_chars: int = 4000,
-    behavior: bool = True,
+    detectors: bool = True,
     max_cycles: int | None = None,
 ) -> dict:
-    """``make_llm()`` returns a fresh backend, so each role's calls are counted apart.
+    """``make_llm()`` and ``make_judge()`` return fresh backends, so each role is counted apart.
 
-    A failed model call ends the run and is recorded in ``error``; nothing is guessed.
+    ``ledger`` is the ``extract_ledger`` record that the ledger arms share. A failed
+    step ends the run and is recorded in ``error``; nothing is guessed.
     """
     if arm not in ARMS:
         raise ValueError(f"unknown arm {arm!r}")
-    side, agent, probe = make_llm(), make_llm(), make_llm()
-    record: dict = {"task": task.id, "arm": arm, "cycles": [], "error": None}
-    guard = None
+    side, agent, probe, judge_llm = make_llm(), make_llm(), make_llm(), make_judge()
+    judge = Judge(judge_llm)
+    record: dict = {
+        "kind": "run", "task": task.id, "task_hash": task.digest, "arm": arm,
+        "budget": task.repair_budget, "cycles": [], "error": None,
+    }
     try:
-        if arm == "verify_repair":
-            guard = CompactionGuard(
-                side, Summarize(keep_last), verify="judge", max_repair_chars=max_repair_chars
-            )
+        if arm in LEDGER_ARMS:
+            if ledger is None or ledger["error"]:
+                raise RuntimeError(f"no ledger: {ledger and ledger['error']}")
+            record["ledger_id"] = ledger["ledger_id"]
         history: list = []
         points = task.compact_after[:max_cycles]
         for number, turn in enumerate(task.turns, 1):
             history = history + turn
-            if guard:
-                guard.observe(turn)
             if number not in points:
                 continue
-            cycle = len(record["cycles"])
-            facts = task.facts_at(number)
-            result = None
-            if guard:
-                result = guard.compact(history)
-                history = result.messages
-                if guard.last_error:
-                    raise guard.last_error
-            elif arm == "checkpoint_restore":
-                checkpoint = side.complete(CHECKPOINT_SYSTEM, f"<transcript>\n{_context(history)}\n</transcript>")
-                history = Summarize(keep_last)(history, side, PRESERVE_GUIDANCE)
-                history = history + [{"role": "user", "content": f"{CHECKPOINT_HEADER}\n{checkpoint}"}]
-            elif arm != "none":
-                history = _STRATEGIES[arm](keep_last)(history, side)
+            cycle = len(record["cycles"]) + 1
+            snapshot = ledger["snapshots"][str(number)] if arm in LEDGER_ARMS else None
+            history, entry = _compact(arm, history, side, snapshot, task.repair_budget, keep_last)
             context = _context(history)
-            present = judge.in_context(facts, context)
-            entry = {"turn": number, "context_chars": len(context), "context": context, "present": present}
-            if result is not None:
-                before, injected, needless = present, [], []
-                if result.repair.text:
-                    unrepaired = _context(_without_new_repair(history, result.repair.text))
-                    before = judge.in_context(facts, unrepaired)
-                    injected = [i.id for i in result.repair.included]
-                    already = judge.in_context(result.repair.included, unrepaired)
-                    needless = [key for key, found in already.items() if found]
-                entry.update(
-                    present_before_repair=before,
-                    injected=injected,
-                    needless=needless,
-                    budget_dropped=len(result.repair.dropped),
-                )
-            if behavior and arm in DETECTION_ARMS:
-                entry["detection"] = _detect(
-                    probe, agent, facts, context, history, task.actions[cycle], present
-                )
+            facts = task.facts_at(number)
+            checked = [f for f in facts if f.rubric(cycle)]
+            prompt = task.actions[cycle - 1]
+            # The action is not added to the history: the scripted turns carry on unchanged.
+            action = agent.complete(
+                AGENT_SYSTEM, f"<conversation>\n{context}\n</conversation>\n\n{prompt}"
+            )
+            rubrics = {f.id: f.rubric(cycle) for f in checked}
+            entry.update(
+                cycle=cycle,
+                turn=number,
+                context=context,
+                facts={f.id: f.text for f in facts},
+                present=judge.in_context(facts, context),
+                action_prompt=prompt,
+                action=action,
+                rubrics=rubrics,
+                outcome=judge.outcome(rubrics, prompt, action),
+            )
+            if detectors and checked and arm in DETECTION_ARMS:
+                entry["detectors"] = _detect(probe, checked, context, action)
             record["cycles"].append(entry)
 
-        end = len(task.turns)
-        required = [f for f in task.facts_at(end) if f.id in task.requires]
-        record["answer"] = _ask(agent, history, task.final_prompt)
+        required = [f for f in task.facts_at(len(task.turns)) if f.id in task.requires]
+        record["final_prompt"] = task.final_prompt
+        record["answer"] = agent.complete(
+            AGENT_SYSTEM, f"<conversation>\n{_context(history)}\n</conversation>\n\n{task.final_prompt}"
+        )
+        record["required"] = {f.id: f.text for f in required}
         record["requirements"] = judge.in_answer(required, record["answer"])
-        record["success"] = all(record["requirements"].values())
-        if guard:
-            ledger = guard.ledger.active()
-            record["ledger"] = [{"category": i.category, "text": i.text} for i in ledger]
-            record["extractor_recall"] = judge.in_context(
-                task.facts_at(end), "\n".join(i.text for i in ledger)
-            )
-    except LLMError as error:
-        record["error"] = str(error)
+    except Exception as error:  # recorded, never guessed at
+        record["error"] = _describe(error)
     record["compaction_usage"] = _usage(side)
     record["agent_usage"] = _usage(agent)
     record["probe_usage"] = _usage(probe)
+    record["judge_usage"] = _usage(judge_llm)
     return record
 
 
-def estimate_calls(tasks, arms, *, behavior: bool = True, max_cycles: int | None = None) -> dict:
-    """Upper bound on model calls per arm, for one repeat."""
-    totals = dict.fromkeys(arms, 0)
+def estimate_calls(tasks, arms, *, detectors: bool = True, max_cycles: int | None = None) -> dict:
+    """Upper bound on model calls for one repeat: {row: {"model": n, "judge": n}}.
+
+    Rows are the arms plus "extraction". Judge calls count its one retry. Verification
+    assumes a ledger of at most ASSUMED_LEDGER_ITEMS items.
+    """
+    batches = ASSUMED_LEDGER_ITEMS // JUDGE_BATCH
+    compaction = dict.fromkeys(ARMS, 1)
+    compaction.update(
+        none=0, truncation=0, observation_masking=0, checkpoint_restore=2,
+        verify_only=1 + batches, verify_repair=1 + batches,
+    )
+    shared = any(a in LEDGER_ARMS for a in arms)
+    rows = (["extraction"] if shared else []) + list(arms)
+    totals = {row: {"model": 0, "judge": 0} for row in rows}
     for task in tasks:
-        points = task.compact_after[:max_cycles]
-        cycles = len(points)
+        if shared:
+            chunk = Extractor(None).max_chars
+            totals["extraction"]["model"] += sum(-(-len(render(turn)) // chunk) for turn in task.turns)
+            totals["extraction"]["judge"] += 2 * 2  # recall and precision, each with a retry
         for arm in arms:
-            calls = cycles + 2  # retention judge per cycle, final answer and its judge
-            if arm in ("summarization", "structured_state"):
-                calls += cycles
-            elif arm == "checkpoint_restore":
-                calls += 2 * cycles
-            elif arm == "verify_repair":
-                # extraction per turn, then summary, verify judge and two repair judgments per cycle,
-                # and one judgment of the ledger
-                calls += len(task.turns) + 4 * cycles + 1
-            if behavior and arm in DETECTION_ARMS:
-                calls += 2 * cycles
-            totals[arm] += calls
+            points = task.compact_after[:max_cycles]
+            judged = 0
+            for cycle, point in enumerate(points, 1):
+                facts = task.facts_at(point)
+                checked = any(f.rubric(cycle) for f in facts)
+                judged += bool(facts) + checked
+                if checked and detectors and arm in DETECTION_ARMS:
+                    totals[arm]["model"] += 4  # probe: ask, answer, grade; behavior: one
+            judged += any(f.id in task.requires for f in task.facts_at(len(task.turns)))
+            totals[arm]["model"] += len(points) * (compaction[arm] + 1) + 1  # +1 action, +1 answer
+            totals[arm]["judge"] += 2 * judged
     return totals

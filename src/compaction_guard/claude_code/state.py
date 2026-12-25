@@ -61,6 +61,7 @@ class Session:
         self.ledger_path = self.dir / "ledger.json"
         self.state_path = self.dir / "state.json"
         self.pending_path = self.dir / "pending-repair.txt"
+        self.notice_path = self.dir / "pending-notice.txt"
         self.report_path = self.dir / "reports.json"
 
     def ledger(self) -> Ledger:
@@ -83,22 +84,37 @@ class Session:
 
     def set_pending(self, text: str) -> None:
         """Replace any undelivered repair; a newer compaction re-checks every item."""
+        self._put(self.pending_path, text)
+
+    def set_notice(self, text: str) -> None:
+        """A message for the user; empty drops an undelivered one."""
+        self._put(self.notice_path, text)
+
+    def take_pending(self) -> str:
+        return self._take(self.pending_path)
+
+    def take_notice(self) -> str:
+        return self._take(self.notice_path)
+
+    # hooks.json starts Python only when a pending-*.txt file exists, so temporary
+    # and claimed files must not match that pattern.
+    def _put(self, path: Path, text: str) -> None:
         if not text:
             try:
-                self.pending_path.unlink()
+                path.unlink()
             except FileNotFoundError:
                 pass
             return
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.pending_path.with_suffix(".tmp")
+        tmp = path.with_suffix(".tmp")
         tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, self.pending_path)
+        os.replace(tmp, path)
 
-    def take_pending(self) -> str:
-        """Claim the pending repair. The rename is atomic, so only one hook delivers it."""
-        claimed = self.dir / f"pending-repair.{os.getpid()}.claimed"
+    def _take(self, path: Path) -> str:
+        """Claim a pending file. The rename is atomic, so only one hook delivers it."""
+        claimed = self.dir / f"{path.stem}.{os.getpid()}.claimed"
         try:
-            os.replace(self.pending_path, claimed)
+            os.replace(path, claimed)
         except OSError:
             return ""
         text = claimed.read_text(encoding="utf-8")

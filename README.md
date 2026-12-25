@@ -20,8 +20,9 @@ and a **Python library** for your own agent loop.
 ## Claude Code plugin
 
 Needs Python 3.9 or newer on your `PATH` and no Python packages. Model calls go through
-your signed-in `claude` CLI, or the Anthropic API if `ANTHROPIC_API_KEY` is set and the
-`anthropic` package is installed.
+your signed-in `claude` CLI (found on `PATH`, as the CLI running your session, or in
+`~/.local/bin`), or the Anthropic API if `ANTHROPIC_API_KEY` is set and the `anthropic`
+package is installed.
 
 ```
 /plugin marketplace add milind-nair/compaction

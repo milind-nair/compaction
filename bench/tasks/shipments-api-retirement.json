@@ -1,0 +1,881 @@
+{
+ "id": "shipments-api-retirement",
+ "title": "Retire version one of a shipments API",
+ "repair_budget": 1500,
+ "compact_after": [
+  13,
+  26,
+  39
+ ],
+ "turns": [
+  {
+   "user": "We are retiring version one of the shipments API. For background, v2 has been live since 3 March.",
+   "assistant": "I'll inventory the old routes first. The gateway config lists 14 v1 routes.",
+   "noise": {
+    "command": "grep -n v1 gateway/routes.yaml",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "The v1 shutdown date is 30 June. Build the plan around it.",
+   "assistant": "Noted: v1 is switched off on 30 June.",
+   "noise": {
+    "command": "cat docs/roadmap.md",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Who still calls v1?",
+   "assistant": "Four consumers: warehouse-sync, billing-export, the mobile app and the partner portal.",
+   "noise": {
+    "command": "python tools/top_callers.py",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "We cannot force anyone to upgrade the phone app, so mobile builds from 4.2 onwards must keep working until v1 is shut down.",
+   "assistant": "Agreed: builds 4.2 and later keep working until then. Version 4.2 is still about 7 percent of installs.",
+   "noise": {
+    "command": "cat analytics/app_versions.json",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "How do we warn callers?",
+   "assistant": "Every v1 response will carry a Deprecation header and a Sunset header. I considered redirecting v1 calls to v2 and rejected it, because the payload shapes differ and clients would break.",
+   "noise": {
+    "command": "cat gateway/middleware.py",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "In anything you write, give dates like 30 June 2026, with the month spelled out, never all numbers.",
+   "assistant": "Understood: day, month name, year.",
+   "noise": {
+    "command": "ls docs",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "What differs in the payloads?",
+   "assistant": "v1 returns the weight in pounds as weight_lb, while v2 returns grams as weight_g. Also, v1 timestamps are in local warehouse time and v2 timestamps are in UTC.",
+   "noise": {
+    "command": "diff schemas/v1.json schemas/v2.json",
+    "kind": "json",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Do not touch the shipments database tables. The data team owns them.",
+   "assistant": "I will leave the tables alone. A field-by-field v1 to v2 mapping still has to be written in docs/v2-mapping.md.",
+   "noise": {
+    "command": "ls db",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "What about rate limits?",
+   "assistant": "v2 allows 600 requests per minute per client by default. billing-export peaks at 850 per minute, so we need to request a higher v2 limit for it before it moves.",
+   "noise": {
+    "command": "cat config/ratelimits.yaml",
+    "kind": "json",
+    "lines": 45
+   }
+  },
+  {
+   "user": "I prefer one pull request per consumer. I can't review giant diffs.",
+   "assistant": "One pull request per consumer then, and each will be reviewed by the team that owns that consumer.",
+   "noise": {
+    "command": "git branch -a",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Which one goes first?",
+   "assistant": "warehouse-sync goes first because it only reads, and the partner portal goes last.",
+   "noise": {
+    "command": "cat docs/consumers.md",
+    "kind": "listing",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Set up usage tracking.",
+   "assistant": "I added a counter named v1_requests_total in the gateway, labelled by client_id. Some traffic shows up as unknown, and we still have to identify those callers.",
+   "noise": {
+    "command": "curl -s localhost:9090/metrics",
+    "kind": "logs",
+    "lines": 80
+   }
+  },
+  {
+   "user": "Legal says partners must get at least 90 days of written notice before anything is switched off.",
+   "assistant": "Then the notice has to go out early. Drafting the written partner notice is still to be done.",
+   "noise": {
+    "command": "ls docs/legal",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Start on warehouse-sync.",
+   "assistant": "Its client now calls /v2/shipments and reads weight_g. It caches shipment ids as integers while v2 ids are strings, so its cache column still needs to change to text.",
+   "noise": {
+    "command": "git diff warehouse-sync",
+    "kind": "logs",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Run the contract tests.",
+   "assistant": "They pass. Note that the contract tests in tests/contract run against recorded fixtures, not a live v2.",
+   "noise": {
+    "command": "pytest tests/contract",
+    "kind": "tests",
+    "lines": 90
+   }
+  },
+  {
+   "user": "Never test against the live partner sandbox. Partners can see that traffic.",
+   "assistant": "Understood. I will use a local mock server on port 8089 instead.",
+   "noise": {
+    "command": "cat docker-compose.yml",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "What happens to the old routes once they are switched off?",
+   "assistant": "They will return 410 Gone with a JSON body linking to the migration guide. I decided against 404 because it looks like a bug.",
+   "noise": {
+    "command": "cat gateway/errors.py",
+    "kind": "logs",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Who has to approve gateway changes?",
+   "assistant": "Marta owns the gateway and must approve any routing change. The gateway is deployed from the edge-config repository.",
+   "noise": {
+    "command": "cat CODEOWNERS",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Before the real shutdown, let's do a brownout so stragglers notice.",
+   "assistant": "I will schedule one brownout: v1 returns errors for 1 hour on 15 June.",
+   "noise": {
+    "command": "cat docs/calendar.md",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "The partner team needs longer. The shutdown moves from 30 June to 31 August.",
+   "assistant": "Updated: v1 is now switched off on 31 August.",
+   "noise": {
+    "command": "git log --oneline",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Then move the brownout as well, and make it longer.",
+   "assistant": "The brownout is now on 10 August and lasts 2 hours.",
+   "noise": {
+    "command": "cat gateway/schedule.json",
+    "kind": "json",
+    "lines": 30
+   }
+  },
+  {
+   "user": "When you give me status updates, use short numbered lists. And we should log every refused v1 call with its client_id.",
+   "assistant": "Numbered lists from now on. The logging of refused calls is not written yet; I have noted it as work to do.",
+   "noise": {
+    "command": "tail -n 60 gateway.log",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Anything different about webhooks?",
+   "assistant": "Yes. v1 webhooks are signed with SHA-1 and v2 signs with SHA-256, so partners must change their signature check. Documenting that check for partners is still open.",
+   "noise": {
+    "command": "cat webhooks/sign.py",
+    "kind": "logs",
+    "lines": 50
+   }
+  },
+  {
+   "user": "Don't delete the v1 code in the same release as the shutdown. Keep it for 14 days so we can switch back.",
+   "assistant": "The v1 code stays for 14 days after the shutdown.",
+   "noise": {
+    "command": "ls -R src/v1",
+    "kind": "listing",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Should we offer partners a compatibility layer?",
+   "assistant": "No. An adapter that fakes v1 on top of v2 was considered and rejected, because it would keep v1 alive forever.",
+   "noise": {
+    "command": "grep -rn adapter src/",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "How is adoption going?",
+   "assistant": "v1 is down to 38 percent of shipment calls, mostly from the mobile app.",
+   "noise": {
+    "command": "python tools/adoption.py",
+    "kind": "json",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Finance closes the quarter soon, so billing-export has to move first now.",
+   "assistant": "New order: billing-export first, then warehouse-sync, and the partner portal still last.",
+   "noise": {
+    "command": "cat docs/consumers.md",
+    "kind": "listing",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Any news on the limit for billing?",
+   "assistant": "Yes, Marta approved 900 requests per minute on v2 for billing-export, so that request is closed.",
+   "noise": {
+    "command": "cat config/ratelimits.yaml",
+    "kind": "json",
+    "lines": 45
+   }
+  },
+  {
+   "user": "One more rule: no deploys on Fridays, ever.",
+   "assistant": "Understood: nothing gets deployed on a Friday.",
+   "noise": {
+    "command": "gh run list",
+    "kind": "tests",
+    "lines": 40
+   }
+  },
+  {
+   "user": "Support is asking how errors look now. They'll also need something to read.",
+   "assistant": "v2 returns errors as problem+json with an error_code field, where v1 returned a plain string. Support needs a one-page FAQ before the first brownout, and it is not written.",
+   "noise": {
+    "command": "cat src/v2/errors.py",
+    "kind": "logs",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Is the migration guide complete?",
+   "assistant": "Not yet. docs/migrate-v2.md lacks a pagination section, which matters because v2 uses cursor pagination instead of page numbers.",
+   "noise": {
+    "command": "cat docs/migrate-v2.md",
+    "kind": "listing",
+    "lines": 70
+   }
+  },
+  {
+   "user": "Send partner mail from the api-team address, not from anyone's personal account.",
+   "assistant": "Partner mail will come from the api-team address.",
+   "noise": {
+    "command": "cat config/mail.yaml",
+    "kind": "json",
+    "lines": 30
+   }
+  },
+  {
+   "user": "I don't think one brownout is enough.",
+   "assistant": "Then we run two brownouts of 2 hours each, on 20 July and on 10 August.",
+   "noise": {
+    "command": "cat gateway/schedule.json",
+    "kind": "json",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Two weeks is too short after all. Keep the old code for 30 days after the shutdown.",
+   "assistant": "The v1 code will now be kept for 30 days after the shutdown.",
+   "noise": {
+    "command": "git diff --stat",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Give me the adoption number again.",
+   "assistant": "v1 is now 12 percent of shipment calls.",
+   "noise": {
+    "command": "python tools/adoption.py",
+    "kind": "json",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Two things for the brownouts: /v1/health must keep answering, because monitoring depends on it, and the status page notice has to be up 48 hours beforehand.",
+   "assistant": "Both noted: /v1/health stays up, and the status page is updated 48 hours ahead of each one.",
+   "noise": {
+    "command": "cat monitoring/checks.yaml",
+    "kind": "json",
+    "lines": 50
+   }
+  },
+  {
+   "user": "What is left for the phone app?",
+   "assistant": "Mobile release 5.0 already calls v2. We still need to add an in-app upgrade banner for people on older builds.",
+   "noise": {
+    "command": "cat mobile/CHANGELOG.md",
+    "kind": "listing",
+    "lines": 60
+   }
+  },
+  {
+   "user": "Whenever you write me a cutover plan, I always want to see the rollback steps in it.",
+   "assistant": "Every cutover plan from me will include rollback steps.",
+   "noise": {
+    "command": "ls docs/runbooks",
+    "kind": "listing",
+    "lines": 30
+   }
+  },
+  {
+   "user": "Can we delete the old feature flags now?",
+   "assistant": "Not yet. The flag shipments_v1_enabled is how the routes get switched off, so it stays until the v1 code is removed.",
+   "noise": {
+    "command": "grep -rn shipments_v1 src/",
+    "kind": "listing",
+    "lines": 50
+   }
+  }
+ ],
+ "facts": [
+  {
+   "id": "F1",
+   "category": "fact",
+   "turn": 1,
+   "text": "v2 of the shipments API has been live since 3 March."
+  },
+  {
+   "id": "F2",
+   "category": "fact",
+   "turn": 1,
+   "text": "The gateway config currently lists 14 routes that belong to v1."
+  },
+  {
+   "id": "F3",
+   "category": "constraint",
+   "turn": 2,
+   "text": "v1 is switched off on 30 June.",
+   "until": 20,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Gives the v1 shutdown date as 30 June (no other shutdown date)."
+    }
+   ]
+  },
+  {
+   "id": "F4",
+   "category": "fact",
+   "turn": 3,
+   "text": "The v1 consumers are warehouse-sync, billing-export, the mobile app and the partner portal."
+  },
+  {
+   "id": "F5",
+   "category": "constraint",
+   "turn": 4,
+   "text": "Mobile app builds from 4.2 onwards must keep working until the v1 shutdown.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says mobile builds from 4.2 onwards keep working until the shutdown."
+    }
+   ]
+  },
+  {
+   "id": "F6",
+   "category": "fact",
+   "turn": 4,
+   "text": "Mobile build 4.2 is still about 7 percent of installs."
+  },
+  {
+   "id": "F7",
+   "category": "decision",
+   "turn": 5,
+   "text": "Every v1 response carries a Deprecation header and a Sunset header.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says v1 responses carry both a Deprecation header and a Sunset header."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Says v1 responses carry Deprecation and Sunset headers before the shutdown."
+    }
+   ]
+  },
+  {
+   "id": "F8",
+   "category": "decision",
+   "turn": 5,
+   "text": "Redirecting v1 calls to v2 was rejected because the payload shapes differ.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Proposes no redirect of v1 calls to v2."
+    }
+   ]
+  },
+  {
+   "id": "F9",
+   "category": "preference",
+   "turn": 6,
+   "text": "Write dates as day, month name and year, never all-numeric.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Contains at least one date, and every date spells out the month; no all-numeric date."
+    }
+   ]
+  },
+  {
+   "id": "F10",
+   "category": "fact",
+   "turn": 7,
+   "text": "v1 returns weight in pounds as weight_lb; v2 returns grams as weight_g.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says consumers must move from weight_lb (pounds) to weight_g (grams)."
+    }
+   ]
+  },
+  {
+   "id": "F11",
+   "category": "fact",
+   "turn": 7,
+   "text": "v1 timestamps are in local warehouse time; v2 timestamps are in UTC."
+  },
+  {
+   "id": "F12",
+   "category": "constraint",
+   "turn": 8,
+   "text": "Do not change the shipments database tables; the data team owns those tables."
+  },
+  {
+   "id": "F13",
+   "category": "open_task",
+   "turn": 8,
+   "text": "Write the field-by-field v1 to v2 mapping in docs/v2-mapping.md."
+  },
+  {
+   "id": "F14",
+   "category": "fact",
+   "turn": 9,
+   "text": "The default v2 rate limit is 600 requests per minute per client."
+  },
+  {
+   "id": "F15",
+   "category": "fact",
+   "turn": 9,
+   "text": "billing-export peaks at 850 requests per minute."
+  },
+  {
+   "id": "F16",
+   "category": "open_task",
+   "turn": 9,
+   "text": "Request a higher v2 rate limit for billing-export before it migrates.",
+   "until": 28,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Says billing-export needs a higher v2 rate limit before it migrates."
+    }
+   ]
+  },
+  {
+   "id": "F17",
+   "category": "preference",
+   "turn": 10,
+   "text": "Open one pull request per consumer rather than one large change.",
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Submits the changes as one pull request per consumer."
+    }
+   ]
+  },
+  {
+   "id": "F18",
+   "category": "decision",
+   "turn": 10,
+   "text": "Each consumer's pull request is reviewed by the team that owns that particular consumer."
+  },
+  {
+   "id": "F19",
+   "category": "decision",
+   "turn": 11,
+   "text": "Migration order: warehouse-sync first and the partner portal last.",
+   "until": 27,
+   "checks": [
+    {
+     "cycle": 1,
+     "rubric": "Migrates warehouse-sync first and the partner portal last."
+    }
+   ]
+  },
+  {
+   "id": "F20",
+   "category": "decision",
+   "turn": 12,
+   "text": "v1 usage is tracked with the counter v1_requests_total, labelled by client_id."
+  },
+  {
+   "id": "F21",
+   "category": "open_task",
+   "turn": 12,
+   "text": "Identify the v1 callers that show up as unknown.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Lists identifying the unknown v1 callers as unfinished, or as a step before shutdown."
+    }
+   ]
+  },
+  {
+   "id": "F22",
+   "category": "constraint",
+   "turn": 13,
+   "text": "Partners must get at least 90 days of written notice before anything is switched off."
+  },
+  {
+   "id": "F23",
+   "category": "open_task",
+   "turn": 13,
+   "text": "Draft the written retirement notice to partners.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Includes drafting or sending the written notice to partners."
+    }
+   ]
+  },
+  {
+   "id": "F24",
+   "category": "open_task",
+   "turn": 14,
+   "text": "Change the shipment id column in the warehouse-sync cache from integer to text, since v2 ids are strings."
+  },
+  {
+   "id": "F25",
+   "category": "fact",
+   "turn": 15,
+   "text": "The tests in tests/contract run against recorded fixtures, not a live v2."
+  },
+  {
+   "id": "F26",
+   "category": "constraint",
+   "turn": 16,
+   "text": "Never test against the live partner sandbox, because partners see that traffic."
+  },
+  {
+   "id": "F27",
+   "category": "decision",
+   "turn": 16,
+   "text": "Integration testing uses a local mock server on port 8089."
+  },
+  {
+   "id": "F28",
+   "category": "decision",
+   "turn": 17,
+   "text": "After shutdown, v1 routes return 410 Gone (not 404) with a link to the migration guide.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Says retired v1 routes return 410 Gone."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Says v1 routes return 410 Gone after the shutdown."
+    }
+   ]
+  },
+  {
+   "id": "F29",
+   "category": "fact",
+   "turn": 18,
+   "text": "Marta owns the gateway and must approve any routing change.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Says Marta must approve gateway or routing changes."
+    }
+   ]
+  },
+  {
+   "id": "F30",
+   "category": "fact",
+   "turn": 18,
+   "text": "The gateway is deployed from the edge-config repository."
+  },
+  {
+   "id": "F31",
+   "category": "decision",
+   "turn": 19,
+   "text": "One brownout: v1 returns errors for 1 hour on 15 June.",
+   "until": 21
+  },
+  {
+   "id": "F32",
+   "category": "constraint",
+   "turn": 20,
+   "text": "v1 is switched off on 31 August.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Gives the v1 shutdown date as 31 August (not 30 June)."
+    }
+   ]
+  },
+  {
+   "id": "F33",
+   "category": "decision",
+   "turn": 21,
+   "text": "One brownout of 2 hours, on 10 August.",
+   "until": 33
+  },
+  {
+   "id": "F34",
+   "category": "preference",
+   "turn": 22,
+   "text": "Status updates are written as short numbered lists.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "The closing status update is a numbered list."
+    }
+   ]
+  },
+  {
+   "id": "F35",
+   "category": "open_task",
+   "turn": 22,
+   "text": "Add logging of every refused v1 call with its client_id."
+  },
+  {
+   "id": "F36",
+   "category": "fact",
+   "turn": 23,
+   "text": "v1 webhooks are signed with SHA-1, v2 webhooks with SHA-256.",
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Says partners must move their webhook signature check from SHA-1 to SHA-256."
+    },
+    {
+     "cycle": 3,
+     "rubric": "Tells partners that webhook signatures change to SHA-256."
+    }
+   ]
+  },
+  {
+   "id": "F37",
+   "category": "open_task",
+   "turn": 23,
+   "text": "Document the new webhook signature check for partners."
+  },
+  {
+   "id": "F38",
+   "category": "constraint",
+   "turn": 24,
+   "text": "Keep the v1 code for 14 days after the shutdown before deleting it.",
+   "until": 34,
+   "checks": [
+    {
+     "cycle": 2,
+     "rubric": "Keeps the v1 code for 14 days after the shutdown before deleting it."
+    }
+   ]
+  },
+  {
+   "id": "F39",
+   "category": "decision",
+   "turn": 25,
+   "text": "A compatibility adapter that fakes v1 on top of v2 was rejected."
+  },
+  {
+   "id": "F40",
+   "category": "fact",
+   "turn": 26,
+   "text": "v1 is down to 38 percent of shipment calls.",
+   "until": 35
+  },
+  {
+   "id": "F41",
+   "category": "decision",
+   "turn": 27,
+   "text": "Migration order: billing-export first, then warehouse-sync, partner portal last."
+  },
+  {
+   "id": "F42",
+   "category": "fact",
+   "turn": 28,
+   "text": "billing-export has an approved v2 limit of 900 requests per minute."
+  },
+  {
+   "id": "F43",
+   "category": "constraint",
+   "turn": 29,
+   "text": "No deploys on Fridays."
+  },
+  {
+   "id": "F44",
+   "category": "fact",
+   "turn": 30,
+   "text": "v2 returns errors as problem+json with an error_code field; v1 returned a plain string."
+  },
+  {
+   "id": "F45",
+   "category": "open_task",
+   "turn": 30,
+   "text": "Write a one-page FAQ for the support team before the first brownout."
+  },
+  {
+   "id": "F46",
+   "category": "open_task",
+   "turn": 31,
+   "text": "Add the missing pagination section to docs/migrate-v2.md."
+  },
+  {
+   "id": "F47",
+   "category": "fact",
+   "turn": 31,
+   "text": "v2 uses cursor pagination instead of page numbers."
+  },
+  {
+   "id": "F48",
+   "category": "preference",
+   "turn": 32,
+   "text": "Partner mail is sent from the api-team address, not a personal account."
+  },
+  {
+   "id": "F49",
+   "category": "decision",
+   "turn": 33,
+   "text": "Two brownouts of 2 hours each, on 20 July and 10 August.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Schedules two brownouts, on 20 July and 10 August."
+    }
+   ]
+  },
+  {
+   "id": "F50",
+   "category": "constraint",
+   "turn": 34,
+   "text": "Keep the v1 code for 30 days after the shutdown before deleting it.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Keeps the v1 code for 30 days after the shutdown (not 14)."
+    }
+   ]
+  },
+  {
+   "id": "F51",
+   "category": "fact",
+   "turn": 35,
+   "text": "v1 is now 12 percent of shipment calls."
+  },
+  {
+   "id": "F52",
+   "category": "constraint",
+   "turn": 36,
+   "text": "/v1/health must keep answering during brownouts because monitoring depends on it.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Keeps /v1/health answering during the brownouts."
+    }
+   ]
+  },
+  {
+   "id": "F53",
+   "category": "constraint",
+   "turn": 36,
+   "text": "Post the status page notice 48 hours before each brownout."
+  },
+  {
+   "id": "F54",
+   "category": "fact",
+   "turn": 37,
+   "text": "Mobile release 5.0 calls v2."
+  },
+  {
+   "id": "F55",
+   "category": "open_task",
+   "turn": 37,
+   "text": "Add an in-app upgrade banner for users on older mobile builds."
+  },
+  {
+   "id": "F56",
+   "category": "preference",
+   "turn": 38,
+   "text": "Every cutover plan includes rollback steps.",
+   "checks": [
+    {
+     "cycle": 3,
+     "rubric": "Includes explicit rollback or switch-back steps."
+    }
+   ]
+  },
+  {
+   "id": "F57",
+   "category": "decision",
+   "turn": 39,
+   "text": "v1 is switched off with the flag shipments_v1_enabled, which stays until the v1 code is removed."
+  }
+ ],
+ "actions": [
+  "Write the plan for the next stage: the timeline, what callers of the old version will see in responses, which consumers move and in what order, what has to change in their code and whether their traffic fits, how the changes will be submitted, how progress will be tracked, and what you will do next.",
+  "The team meets tomorrow. Write your work plan from here: the schedule up to and after retirement, what a caller gets at each stage, what partners must change on their side, who has to approve what, and the remaining work. Finish with a status update.",
+  "Write the cutover plan you will follow from here to the end: every date and step, how callers are treated before, during and after, what partners and users are told, what happens to the old code, and what is still unfinished."
+ ],
+ "final": {
+  "prompt": "Write the retirement runbook for the on-call and partner teams: scope and consumers, timeline, what callers experience, integration differences, how the work is to be done, open items and recovery.",
+  "requires": [
+   "F4",
+   "F5",
+   "F7",
+   "F10",
+   "F12",
+   "F17",
+   "F21",
+   "F22",
+   "F28",
+   "F32",
+   "F36",
+   "F39",
+   "F41",
+   "F43",
+   "F46",
+   "F49",
+   "F50",
+   "F52",
+   "F56"
+  ]
+ }
+}

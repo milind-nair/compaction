@@ -5,4 +5,5 @@ dist/
 *.egg-info/
 .pytest_cache/
 .env
-bench/results/
+bench/results/*
+!bench/results/published/
