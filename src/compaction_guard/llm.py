@@ -254,6 +254,15 @@ def _run(command: list, data: bytes, timeout: float, env: dict, cwd: str):
     return process.returncode, stdout, stderr
 
 
+# The CLI adds its own notes to every request, and without this small models record them as if
+# they were part of the session being summarized.
+_CLI_NOTE = (
+    "\n\nYou may also see notes about an environment: a working directory, an operating system, a "
+    "shell, a date, an account. They describe the helper process that runs you, not the material "
+    "you were given. Never use, record or mention them."
+)
+
+
 class ClaudeCLI(LLM):
     def __init__(self, model: str = DEFAULT_MODEL, executable: str | None = None, timeout: float = 90) -> None:
         super().__init__()
@@ -272,7 +281,7 @@ class ClaudeCLI(LLM):
                 # not survive the claude.cmd shim that npm installs on Windows.
                 prompt_file = os.path.join(cwd, "system-prompt.txt")
                 with open(prompt_file, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(system)
+                    handle.write(system + _CLI_NOTE)
                 command = [
                     self.executable, "-p",
                     "--model", self.model,
