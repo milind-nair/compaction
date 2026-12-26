@@ -112,6 +112,10 @@ class Session:
         self.notice_path = self.dir / "pending-notice.txt"
         self.report_path = self.dir / "reports.json"
         self.behind_path = self.dir / "behind"  # PreCompact has not caught up
+        self.precompact_path = self.dir / "precompact"  # transcript size when compaction began
+        # hooks.json starts Python on a prompt only if this or a pending file exists.
+        self.compacted_path = self.dir / "compacted.txt"
+        self.settings_path = self.dir / "settings.json"
 
     def ledger(self) -> Ledger:
         return Ledger.load(self.ledger_path)
@@ -124,6 +128,18 @@ class Session:
 
     def lock(self, wait: float):
         return file_lock(self.dir / "ledger.lock", wait)
+
+    def lock_recall(self, wait: float = 5.0):
+        return file_lock(self.dir / "recall.lock", wait)
+
+    def precompact_size(self) -> int | None:
+        try:
+            return int(self.precompact_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def set_compacted(self, on: bool) -> None:
+        self._put(self.compacted_path, "1" if on else "")
 
     def reports(self) -> list:
         return read_json(self.report_path, [])

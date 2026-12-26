@@ -35,6 +35,7 @@ def llm(monkeypatch, tmp_path):
         if name.startswith(("COMPACTION_GUARD_", "CLAUDE_PLUGIN_")) or name == "CLAUDE_PROJECT_DIR":
             monkeypatch.delenv(name)
     monkeypatch.setenv("COMPACTION_GUARD_DATA", str(tmp_path / "data"))
+    monkeypatch.setenv("COMPACTION_GUARD_LEDGER", "on")  # off unless asked for
     # Never read the real ~/.claude, or a CLAUDE.md above the working directory.
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "project"))

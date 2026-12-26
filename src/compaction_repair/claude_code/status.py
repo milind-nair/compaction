@@ -6,13 +6,31 @@ import argparse
 import sys
 from pathlib import Path
 
+from ..ledger import read_json
 from .state import Session, data_dir
+
+
+def recall_lines(session: Session) -> list:
+    settings = read_json(session.settings_path, {})
+
+    def shown(name: str, default: bool) -> str:
+        return "on" if settings.get(name, default) else "off"
+
+    meta = read_json(session.dir / "recall.json", {})
+    lines = [f"Recall: {shown('recall', True)}. Ledger (verify and repair): {shown('ledger', False)}."]
+    if meta:
+        lines.append(f"Archive: {meta['dir']} ({meta['outputs']} tool output(s))")
+        lines.append(f"Excerpts injected {meta.get('injected', 0)} time(s).")
+    else:
+        lines.append("Nothing archived: no compaction seen.")
+    return lines
 
 
 def render(session: Session) -> str:
     items = session.ledger().active()
     state = session.state()
     lines = [f"Session {session.dir.name}"]
+    lines += recall_lines(session)
     error = state.get("last_error")
     if error:
         lines.append(f"Not recording: {error['message']} (at {error['time']})")

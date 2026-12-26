@@ -104,7 +104,7 @@ class Claude:
             CLAUDE_CONFIG_DIR=str(home / ".claude"),
             ANTHROPIC_BASE_URL=url, ANTHROPIC_API_KEY="test-key",
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NO_PROXY="127.0.0.1,localhost",
-            COMPACTION_GUARD_BACKEND="cli",
+            COMPACTION_GUARD_BACKEND="cli", COMPACTION_GUARD_LEDGER="on",
         )
         self.env.update(extra_env)
         self.stderr = open(tmp / "stderr.txt", "w")
@@ -354,3 +354,63 @@ def test_auto_compact_mid_turn(tmp_path, tool_after_compaction, delivered_by):
     assert [m["text"] for m in report["missing"]] == [RULE]
     assert report["delivered"] == delivered_by
     assert repair_blocks(model.calls["main"][-1]) == [f"{REPAIR_HEADER}\n- (constraint) {RULE}"]
+
+
+QUOTA = "zanzibar_quota_per_tenant: 4817"
+QUESTION = "What was the zanzibar quota per tenant in that file?"
+EXCERPTS = "Excerpts from earlier in this session"
+
+
+def added_context(body: dict) -> str:
+    """What the hooks put into a request; Claude Code may send it as a system message."""
+    contents = [m.get("content", "") for m in body["messages"] if m.get("role") != "assistant"]
+    text = "\n".join(c if isinstance(c, str) else "\n".join(b.get("text", "") for b in c) for c in contents)
+    return text[text.index(EXCERPTS) :] if EXCERPTS in text else ""
+
+
+def test_recall_brings_back_tool_output_after_a_compaction(tmp_path):
+    target = tmp_path / "work" / "limits.yaml"
+    model = Model(tool_file=str(target))
+    with MockAPI(model) as api:
+        claude = Claude(tmp_path, api.url, COMPACTION_GUARD_LEDGER="off")
+        target.write_text(f"limits:\n  {QUOTA}\n", encoding="utf-8")
+        try:
+            claude.say("USE-TOOL and look at the limits.")
+            claude.say("Now something unrelated.")
+            claude.say("/compact")
+            claude.say(QUESTION)
+        finally:
+            claude.close()
+
+    assert claude.errors() == ""
+    assert not model.calls["extract"] and not model.calls["judge"]
+    request = model.calls["main"][-1]
+    assert QUOTA in added_context(request) and "limits.yaml" in added_context(request)
+    assert "index.txt" in json.dumps(request["messages"])  # SessionStart's note on where everything is
+    # The archive can be past Windows' 260-character limit under this home.
+    name = "0001-read-limits.yaml.txt"
+    home = f"\\\\?\\{claude.home}" if os.name == "nt" else str(claude.home)
+    found = [Path(root) / name for root, _, files in os.walk(home) if name in files]
+    assert found and QUOTA in found[0].read_text(encoding="utf-8")
+
+
+def test_recall_after_an_auto_compaction_inside_a_turn(tmp_path):
+    filler = "background detail about the module layout. " * 1500
+    target = tmp_path / "work" / "notes.txt"
+    model = Model(tool_file=str(target), big_marker="BIG-TURN")
+    with MockAPI(model) as api:
+        claude = Claude(tmp_path, api.url, CLAUDE_CODE_AUTO_COMPACT_WINDOW="100000", COMPACTION_GUARD_LEDGER="off")
+        target.write_text(f"{QUOTA}\n", encoding="utf-8")
+        try:
+            claude.say("USE-TOOL and note the limits.")
+            target.write_text("nothing of interest\n", encoding="utf-8")
+            for text in ("More context.", "Even more.", "And more.", "Last bit."):
+                claude.say(f"{text} {filler}")
+            claude.say(f"USE-TOOL BIG-TURN {QUESTION} {filler}")
+        finally:
+            claude.close()
+
+    assert claude.errors() == ""
+    assert [e["compact_result"] for e in claude.events if e.get("compact_result")] == ["success"]
+    # Nothing new was typed after the compaction: SessionStart had to search by itself.
+    assert QUOTA in added_context(model.calls["main"][-1])

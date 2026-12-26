@@ -130,8 +130,11 @@ def test_nothing_pending_starts_no_python(shell, command_of, plugin, tmp_path):
     assert started(marker) == []
 
 
-@pytest.mark.parametrize("pending", ["pending-repair.txt", "pending-notice.txt"])
-@pytest.mark.parametrize("command_of", IDLE_EVENTS)
+@pytest.mark.parametrize(
+    "pending, command_of",
+    [(name, event) for name in ("pending-repair.txt", "pending-notice.txt") for event in IDLE_EVENTS]
+    + [("compacted.txt", "UserPromptSubmit")],
+)
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
 def test_something_pending_starts_python(shell, command_of, pending, plugin, tmp_path):
     root, data = plugin
@@ -140,6 +143,18 @@ def test_something_pending_starts_python(shell, command_of, pending, plugin, tmp
     session.dir.mkdir(parents=True)
     (session.dir / pending).write_text("x")
     run_hook(shell, command_of, root, environment(root, data, **fakes))
+    assert started(marker) == ["python3"]
+
+
+@pytest.mark.parametrize("shell", POSIX_SHELLS)
+def test_a_compacted_session_starts_python_on_prompts_only(shell, plugin, tmp_path):
+    root, data = plugin
+    fakes, marker = fake_pythons(tmp_path)
+    Session("s1", data).set_compacted(True)
+    env = environment(root, data, CLAUDE_CODE_SESSION_ID="s1", **fakes)
+    run_hook(shell, "PostToolBatch", root, env)
+    assert started(marker) == []
+    run_hook(shell, "UserPromptSubmit", root, env)
     assert started(marker) == ["python3"]
 
 
@@ -192,7 +207,7 @@ def test_interpreter_probes_print_nothing_to_stderr(shell, plugin, tmp_path):
     assert done.returncode == 0 and done.stderr == b""
 
 
-@pytest.mark.parametrize("command_of", ["Stop", "PreCompact", "PostCompact"])
+@pytest.mark.parametrize("command_of", ["Stop", "PreCompact", "PostCompact", "SessionStart"])
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
 def test_other_events_always_start_python(shell, command_of, plugin, tmp_path):
     root, data = plugin

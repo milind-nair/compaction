@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -10,6 +11,17 @@ from ..messages import content_text
 
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
 _COMMAND_MARKERS = ("<command-name>", "<local-command-stdout>", "<local-command-caveat>")
+
+
+def long_path(path) -> str:
+    """``path`` in a form Windows can open past its 260-character limit."""
+    text = str(path)
+    if os.name != "nt" or not text or text.startswith("\\\\?\\"):
+        return text
+    full = os.path.abspath(text)
+    if len(full) < 240:  # a directory is limited to 248
+        return text
+    return "\\\\?\\" + ("UNC\\" + full[2:] if full.startswith("\\\\") else full)
 
 
 def entry_text(entry: dict, max_tool_chars: int = 1500) -> str:
@@ -68,7 +80,7 @@ def read_new(path: str, offset: int) -> list[tuple[str, int]]:
     The last offset always marks the end of what was read, even when trailing
     lines carry no text (those get an empty string).
     """
-    file = Path(path)
+    file = Path(long_path(path))
     if offset > file.stat().st_size:  # the transcript was rewritten
         offset = 0
     with open(file, "rb") as handle:
@@ -96,7 +108,7 @@ def chunks(rows: list[tuple[str, int]], max_chars: int) -> list[tuple[str, int]]
 
 def _entries(path: str, start: int):
     """(line start, entry) for each complete line that begins at or after ``start``."""
-    with open(path, "rb") as handle:
+    with open(long_path(path), "rb") as handle:
         if start:
             handle.seek(start - 1)
             handle.readline()  # the rest of a line cut in two
@@ -106,7 +118,7 @@ def _entries(path: str, start: int):
 
 def contains(path: str, needle: str, tail: int = 256_000) -> bool:
     """Whether the last ``tail`` bytes of the transcript already say ``needle``."""
-    start = max(0, Path(path).stat().st_size - tail)
+    start = max(0, os.stat(long_path(path)).st_size - tail)
     return any(needle in entry_text(entry) for _, entry in _entries(path, start))
 
 

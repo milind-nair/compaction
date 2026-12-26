@@ -1,4 +1,7 @@
-# compaction-guard
+# compaction-repair
+
+[![PyPI](https://img.shields.io/pypi/v/compaction-repair)](https://pypi.org/project/compaction-repair/)
+[![Tests](https://github.com/milind-nair/compaction/actions/workflows/test.yml/badge.svg)](https://github.com/milind-nair/compaction/actions/workflows/test.yml)
 
 Make an agent's critical context survive compaction, by **verifying what survived and
 repairing what did not**.
@@ -22,8 +25,47 @@ turns ──▶ extractor ──▶ ledger ──▶ verifier ──▶ repairer
                         compacted context
 ```
 
-It has a framework-agnostic core and two adapters: a **Claude Code plugin** built on hooks,
-and a **Python library** for your own agent loop.
+## Install
+
+There are two ways to use it, and they have different names:
+
+| For | Name | Install |
+| --- | --- | --- |
+| Your own agent loop | `compaction-repair`, a [Python library](#python-library) | `pip install "compaction-repair[api]"` |
+| Claude Code | `compaction-guard`, a [plugin](#claude-code-plugin) | `/plugin marketplace add milind-nair/compaction`, then `/plugin install compaction-guard@compaction` |
+
+The plugin does not need the Python package. The `compaction-guard` package on PyPI is a
+different project by another author.
+
+## Python library
+
+The core runs on Python 3.9 or newer and needs no other packages. The `api` extra adds the
+Anthropic SDK and needs Python 3.10 or newer.
+
+```bash
+pip install "compaction-repair[api]"
+```
+
+Model calls use the Anthropic API if `ANTHROPIC_API_KEY` is set and the SDK is installed, and
+your signed-in `claude` CLI otherwise. `messages` is a list in the Anthropic Messages format.
+
+```python
+from compaction_repair import CompactionGuard, Summarize
+
+guard = CompactionGuard(strategy=Summarize(keep_last=4))
+
+guard.observe(messages[-2:])          # after each turn
+result = guard.compact(messages)      # when the history gets long
+messages = result.messages            # compacted, with anything lost put back
+for check in result.missing:
+    print("was lost:", check.item.text)
+
+guard.probe(messages)                 # optional: can the model still use each item?
+```
+
+Compaction strategies are pluggable: `Truncate`, `MaskObservations`, `Summarize`,
+`StructuredState`, or any callable `(messages, llm, instructions="") -> messages`.
+A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction/blob/main/examples/agent_loop.py).
 
 ## Claude Code plugin
 
@@ -67,35 +109,6 @@ environment variables):
 | `max_repair_chars` | `4000` | Cap on injected text |
 | `steer` | `off` | `on` gives the summarizer a list of items to keep. It showed no clear benefit in the benchmark |
 | `model` | `claude-haiku-5-5` | Model for extraction and judging |
-
-## Python library
-
-The core runs on Python 3.9 or newer. The `api` extra, the Anthropic SDK, needs 3.10 or newer.
-
-```bash
-pip install "compaction-repair[api]"
-```
-
-The library is called `compaction-repair` on PyPI. The `compaction-guard` package there is a
-different project by another author.
-
-```python
-from compaction_repair import CompactionGuard, Summarize
-
-guard = CompactionGuard(strategy=Summarize(keep_last=4))
-
-guard.observe(messages[-2:])          # after each turn
-result = guard.compact(messages)      # when the history gets long
-messages = result.messages            # compacted, with anything lost put back
-for check in result.missing:
-    print("was lost:", check.item.text)
-
-guard.probe(messages)                 # optional: can the model still use each item?
-```
-
-Compaction strategies are pluggable: `Truncate`, `MaskObservations`, `Summarize`,
-`StructuredState`, or any callable `(messages, llm, instructions="") -> messages`.
-A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction/blob/main/examples/agent_loop.py).
 
 ## Three levels of check
 
@@ -173,6 +186,8 @@ python bench/run.py --backend cli --limit 1
 - If you rewind a conversation, items from the abandoned branch can stay in the ledger.
 - `CLAUDE.md` imports, `.claude/rules` and `claudeMdExcludes` are not taken into account.
 - On Windows without Git Bash, idle hooks still start Python.
+- On Windows, the plugin cannot read a session whose transcript path is longer than 260
+  characters, unless long paths are turned on. Very deeply nested project folders can cause this.
 
 ## Development
 
