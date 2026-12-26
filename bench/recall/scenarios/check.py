@@ -1,6 +1,8 @@
 """Validate every scenario.  Usage: python check.py [-v] [id ...]"""
+import importlib
 import json
 import os
+import random
 import re
 import sys
 
@@ -18,6 +20,53 @@ def search(patterns, text):
         if m:
             return m
     return None
+
+
+def check_second(sid, s):
+    """Second set: frozen sessions, expected sentences, sources match the draw."""
+    out = []
+    module = importlib.import_module(pkg.__name__ + "." + sid)
+    session = module.make(vars(module))
+    if session.frozen_hash() != module.FROZEN:
+        out.append("session changed since it was frozen")
+    draws = []
+    for half in (0, 1):
+        n = len(session.calls(half))
+        r = random.Random("draw-" + sid)
+        order = [r.sample(range(len(session.calls(h))), len(session.calls(h))) for h in (0, 1)]
+        draws.append(order[half])
+        if module.DRAW(len(session.calls(0)), len(session.calls(1)))[half] != order[half]:
+            out.append("DRAW is not the seeded permutation")
+    skipped = {(h, p) for h, p, _ in module.SKIPPED}
+    offset = len(s["halves"][0])
+    turns = [t for half in s["halves"] for t in half]
+    for half in (0, 1):
+        usable = [p for p in range(len(draws[half])) if (half, p) not in skipped]
+        flat = [(t + (offset if half else 0), c)
+                for t, turn in enumerate(s["halves"][half]) for c in range(len(turn["tools"]))]
+        mine = [q for q in s["questions"] if q.get("draw", [None])[0] == half]
+        got = sorted((q["draw"][1], q["kind"]) for q in mine)
+        want = sorted([(usable[0], "detail"), (usable[1], "detail"), (usable[2], "work")])
+        if got != want:
+            out.append("half %d draw positions %s, expected %s" % (half + 1, got, want))
+        for q in mine:
+            refs = [tuple(o) for o in q["source_outputs"]]
+            if refs[0] != flat[draws[half][q["draw"][1]]]:
+                out.append(q["id"] + " first source is not the drawn output")
+            if q["kind"] == "detail" and len(refs) != 1:
+                out.append(q["id"] + " detail must have one source output")
+            if q["kind"] == "work" and not (3 <= len(set(refs)) <= 5):
+                out.append(q["id"] + " work needs the drawn output plus 2-4 others")
+            text = "\n".join(turns[t]["tools"][c]["output"] for t, c in refs)
+            for c in q["checks"]:
+                if not search(c["any"], text):
+                    out.append("%s not in its source outputs: %s" % (c["id"], c["expected"]))
+    typed = "\n".join(t["user"] + "\n" + t["assistant"] for t in turns)
+    for q in s["questions"]:
+        for c in q["checks"]:
+            if not c.get("expected", "").endswith("."):
+                out.append(c["id"] + " has no expected sentence")
+    return out
 
 
 def validate(sid, verbose):
@@ -99,6 +148,9 @@ def validate(sid, verbose):
     if len(s["questions"]) != 9 or kinds != WANT_KINDS:
         problems.append("question mix is %s" % kinds)
 
+    if sid in pkg.SETS["second"]:
+        problems += check_second(sid, s)
+
     srcs = [i for q in s["questions"] for i in q["source_turns"]]
     row = {
         "id": sid,
@@ -115,7 +167,7 @@ def validate(sid, verbose):
 
 def main(argv):
     verbose = "-v" in argv
-    wanted = [a for a in argv if a != "-v"] or pkg.SCENARIOS
+    wanted = [a for a in argv if a != "-v"] or pkg.SCENARIOS + pkg.SETS["second"]
     fmt = "%-10s %-6s %-6s %8s %8s %7s %6s %7s %8s"
     print(fmt % ("id", "turns", "calls", "chars_h1", "chars_h2", "med_out",
                  "checks", "src1/2", "problems"))

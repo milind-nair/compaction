@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bench.recall import run  # noqa: E402
-from compaction_repair.llm import LLM  # noqa: E402
+from compaction_repair.llm import LLM, LLMError  # noqa: E402
 
 SCENARIO = {
     "id": "toy", "title": "Toy",
@@ -253,3 +253,152 @@ def test_publish_aborts_on_leftovers(cli, tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="not published"):
         run.publish(out, tmp_path / "public", load, names=[])
     assert not (tmp_path / "public").exists()
+
+
+VALUES = {
+    "id": "toy", "title": "Toy", "halves": SCENARIO["halves"],
+    "questions": [dict(q, checks=[dict(c, expected=f"The {c['what']} is 8443.") for c in q["checks"]])
+                  for q in SCENARIO["questions"]],
+}
+
+
+class ValueJudge(LLM):
+    """Says false to every answer it is told to, and can leave rows out."""
+
+    def __init__(self, skip=0, error=None):
+        super().__init__()
+        self.prompts, self.skip, self.error = [], skip, error
+
+    def complete(self, system, prompt, **kwargs):
+        self.prompts.append((system, prompt))
+        if self.error:
+            raise LLMError(self.error)
+        ids = re.findall(r"^(r\d+): ", prompt, re.M)
+        if self.skip and "Which port?" in prompt:  # one question only: the calls run in parallel
+            ids, self.skip = ids[self.skip:], 0
+        return json.dumps({"grades": [{"id": i, "verdict": system == run.ABSENT_PROMPT} for i in ids]})
+
+
+def judged_run(tmp_path, monkeypatch, scenario, llm):
+    monkeypatch.setattr(run, "ClaudeCLI", lambda *a, **k: llm)
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    args = run.parse(["--out", str(out)])
+    return out, run.run(out, [scenario], args, run.Budget(out / "calls.txt", 1000))
+
+
+def test_values_are_judged_blind_and_patterns_kept(cli, tmp_path, monkeypatch):
+    llm = ValueJudge(skip=1)
+    out, failed = judged_run(tmp_path, monkeypatch, VALUES, llm)
+    assert not failed
+    value_calls = [p for s, p in llm.prompts if s == run.VALUE_PROMPT]
+    assert len(value_calls) == 3  # two questions, and the row left out is asked for again
+    assert sorted(len(re.findall(r"^r\d+: ", p, re.M)) for p in value_calls) == [1, 6, 6]
+    for prompt in value_calls:
+        assert not re.search("plain|plugin|hint|full", prompt.split("<answers>")[0] + prompt.split("<rows>")[1])
+        assert "It is **8443**, done." in prompt  # nothing is stripped
+    records = run.collect(out, lambda name: VALUES)
+    port = [r for r in records if r["type"] == "ask" and r["question"] == "q1"]
+    assert all(r["passed"] == {"port": False} and r["pattern"] == {"port": True} for r in port)
+    text = run.report(records)
+    assert "Primary grading: a judge model" in text and "## By pattern (secondary)" in text
+    primary, secondary = text.split("## By pattern (secondary)")
+    assert "| plugin | 0% (0/2) |" in primary and "| plugin | 100% (2/2) |" in secondary
+    made = len(llm.prompts)
+    judged_run(tmp_path, monkeypatch, VALUES, llm)
+    assert len(llm.prompts) == made
+
+
+def test_missing_verdicts_are_never_assumed(cli, tmp_path, monkeypatch):
+    class Silent(ValueJudge):
+        def complete(self, system, prompt, **kwargs):
+            return super().complete(system, prompt) if system == run.ABSENT_PROMPT else '{"grades": []}'
+
+    out, failed = judged_run(tmp_path, monkeypatch, VALUES, Silent())
+    assert sorted(failed) == [("toy", "q1", "checks"), ("toy", "q2", "checks")]
+    records = run.collect(out, lambda name: VALUES)
+    assert all(r["passed"] == {} for r in records if r.get("graded_by") == "judge")
+    assert "not graded yet" in run.report(records).split("**Result:")[1]
+
+
+def test_long_batches_are_split_by_answers():
+    answers = [{"answer": "x" * 15000} for _ in range(5)] + [{"answer": "y" * 50000}]
+    assert [len(b) for b in run.batches(answers)] == [2, 2, 1, 1]
+
+
+def test_regrade_adds_a_section_and_keeps_the_plan(cli, tmp_path, monkeypatch):
+    monkeypatch.setattr(run, "ClaudeCLI", lambda *a, **k: Judge())
+    out, _ = execute(tmp_path)
+    before = run.report(run.collect(out, load))
+    llm = ValueJudge()
+    monkeypatch.setattr(run, "ClaudeCLI", lambda *a, **k: llm)
+    assert not run.regrade(out, load, run.Budget(out / "calls-regrade.txt", 100))
+    assert any("answer a1: the port" in p for _, p in llm.prompts)  # expected is the check's "what"
+    after = run.report(run.collect(out, load))
+    assert run.REGRADED not in before and run.REGRADED in after
+    planned, extra = after.split(f"## {run.REGRADED}")
+    assert planned.strip() == before.split("## Effort per answer")[0].strip()
+    assert "| plugin | 0% (0/2) |" in extra
+
+    run.publish(out, tmp_path / "public", load, names=[])
+    public = run.collect(tmp_path / "public", None)
+    q1 = next(r for r in public if r.get("question") == "q1")
+    assert q1["passed"] == {"port": True} and q1["regraded"] == {"port": False}
+
+
+def test_audit_and_score(cli, tmp_path, monkeypatch):
+    class Mixed(ValueJudge):
+        def complete(self, system, prompt, **kwargs):
+            ids = re.findall(r"^(r\d+): ", prompt, re.M)
+            return json.dumps({"grades": [{"id": i, "verdict": system == run.ABSENT_PROMPT or int(i[1:]) > 2}
+                                          for i in ids]})
+
+    out, _ = judged_run(tmp_path, monkeypatch, VALUES, Mixed())
+    sheet_path, key_path = tmp_path / "audit.json", tmp_path / "audit.key.json"
+    run.audit(out, 6, sheet_path, lambda name: VALUES)
+    sheet = json.loads(sheet_path.read_text(encoding="utf-8"))
+    key = json.loads(key_path.read_text(encoding="utf-8"))
+    assert len(sheet) == 6 and sorted(k["verdict"] for k in key.values()) == [False] * 3 + [True] * 3
+    assert set(sheet[0]) == {"row", "question", "expected", "answer", "mine"}
+    assert not re.search("plain|plugin|hint|full", sheet_path.read_text(encoding="utf-8"))
+    with pytest.raises(SystemExit):
+        run.audit(out, 6, sheet_path, lambda name: VALUES)  # a filled-in sheet is not overwritten
+    for row in sheet[:5]:
+        row["mine"] = key[row["row"]]["verdict"]
+    sheet[0]["mine"] = not sheet[0]["mine"]
+    sheet_path.write_text(json.dumps(sheet), encoding="utf-8")
+    text = run.audit_score(sheet_path, key_path)
+    assert "agreement: 80% (4/5)" in text and "1 rows have no true or false" in text
+    assert f"{sheet[0]['row']} (" in text
+
+
+def test_usage_limit_stops_the_run(cli, tmp_path, monkeypatch):
+    def limited(command, prompt, env, cwd):
+        cli.calls.append(prompt)
+        return [{"type": "result", "is_error": True, "result": "You've hit your session limit, resets 5pm"}]
+
+    monkeypatch.setattr(run, "launch", limited)
+    with pytest.raises(run.UsageLimit):
+        execute(tmp_path, "--arms", "full", "--workers", "1")
+    assert cli.calls == ["Which port?"]  # no retry, and nothing else is started
+    with pytest.raises(SystemExit, match="usage limit"):
+        monkeypatch.setattr(run, "default_scenarios", lambda name: ["toy"])
+        monkeypatch.setattr(run, "check_length", lambda out: None)
+        import bench.recall.scenarios
+        monkeypatch.setattr(bench.recall.scenarios, "load", load)
+        run.main(["--out", str(tmp_path / "out"), "--arms", "full"])
+
+
+def test_usage_limit_of_the_judge_is_not_retried(cli, tmp_path, monkeypatch):
+    llm = ValueJudge(error="claude CLI call failed: You've hit your weekly limit")
+    with pytest.raises(run.UsageLimit):
+        judged_run(tmp_path, monkeypatch, VALUES, llm)
+    assert len(llm.prompts) == 1
+
+
+def test_set_chooses_the_scenarios(monkeypatch):
+    import bench.recall.scenarios
+
+    monkeypatch.setattr(bench.recall.scenarios, "SETS", {"first": ["dev", "a"], "second": ["b"]}, raising=False)
+    assert run.parse(["--out", "x"]).set == "first"
+    assert run.default_scenarios("first") == ["a"] and run.default_scenarios("second") == ["b"]
