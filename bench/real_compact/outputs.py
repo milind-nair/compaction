@@ -15,7 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "src"))
 
-from compaction_guard.llm import ClaudeCLI  # noqa: E402
+from compaction_repair.llm import ClaudeCLI  # noqa: E402
 
 SYSTEM = """You write the terminal output of shell commands for a scripted coding session. For each \
 numbered command, write the raw output that it would print, 15 to 50 lines, so that what the \

@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from compaction_guard import ClaudeCLI, LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
-from compaction_guard import ledger as ledger_module
-from compaction_guard import llm as llm_module
-from compaction_guard.extractor import Extractor
-from compaction_guard.ledger import read_json, write_json
-from compaction_guard.llm import AnthropicLLM, BadReply, default_llm, find_claude, parse_json
+from compaction_repair import ClaudeCLI, LLM, HybridVerifier, Ledger, LLMError, PresenceVerifier, build_repair, keep_instructions
+from compaction_repair import ledger as ledger_module
+from compaction_repair import llm as llm_module
+from compaction_repair.extractor import Extractor
+from compaction_repair.ledger import read_json, write_json
+from compaction_repair.llm import AnthropicLLM, BadReply, default_llm, find_claude, parse_json
 
 
 def make(*texts, category="fact"):

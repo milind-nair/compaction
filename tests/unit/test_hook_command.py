@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from compaction_guard.claude_code import hooks
-from compaction_guard.claude_code.state import Session
+from compaction_repair.claude_code import hooks
+from compaction_repair.claude_code.state import Session
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]

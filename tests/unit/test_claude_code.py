@@ -5,12 +5,12 @@ import sys
 
 import pytest
 
-from compaction_guard.claude_code import hooks
-from compaction_guard.claude_code.memory import loaded_memory
-from compaction_guard.claude_code.state import Session, file_lock
-from compaction_guard.claude_code.status import main as status_main, render
-from compaction_guard.claude_code.transcript import chunks, read_new
-from compaction_guard.llm import LLM, BadReply, LLMError
+from compaction_repair.claude_code import hooks
+from compaction_repair.claude_code.memory import loaded_memory
+from compaction_repair.claude_code.state import Session, file_lock
+from compaction_repair.claude_code.status import main as status_main, render
+from compaction_repair.claude_code.transcript import chunks, read_new
+from compaction_repair.llm import LLM, BadReply, LLMError
 
 
 class FakeLLM(LLM):

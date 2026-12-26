@@ -11,11 +11,11 @@ import pytest
 
 anthropic = pytest.importorskip("anthropic")
 
-from compaction_guard.behavior import BehaviorChecker  # noqa: E402
-from compaction_guard.guard import CompactionGuard  # noqa: E402
-from compaction_guard.llm import AnthropicLLM  # noqa: E402
-from compaction_guard.repairer import REPAIR_HEADER  # noqa: E402
-from compaction_guard.strategies import Summarize  # noqa: E402
+from compaction_repair.behavior import BehaviorChecker  # noqa: E402
+from compaction_repair.guard import CompactionGuard  # noqa: E402
+from compaction_repair.llm import AnthropicLLM  # noqa: E402
+from compaction_repair.repairer import REPAIR_HEADER  # noqa: E402
+from compaction_repair.strategies import Summarize  # noqa: E402
 from mock_api import MockAPI, Reply  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
