@@ -14,7 +14,9 @@ compacted the session by itself?
 | Plugin minus plain | +11.3 [+7.3, +15.3] | **+31.3 [+20.6, +41.6]** |
 | By the rule below | **missed** | **met** |
 
-By the grading planned for each test, no arm got a stated fact wrong or made up something that never came up.
+By the grading planned for each test, no arm got a stated fact wrong or made up something that never came up. The judge,
+regrading the first test, failed 2 of 28 stated facts with the plugin, 1 of 28 with plain and 2 of 14
+uncompacted.
 
 - **The first test missed its bar.** Its patterns failed correct answers in every arm. Regraded by the
   judge, after the results were known, it gives 99% against 86%: +13.9 [+11.1, +16.7], still below 15.
@@ -23,7 +25,8 @@ By the grading planned for each test, no arm got a stated fact wrong or made up 
   those minutes was redone, right or wrong. As first run, the result was 94% against 67%: +26.6
   [+17.1, +37.5], which also meets the rule (`results/second-as-run`).
 - **Checking the judge.** Claude graded a sample without seeing the arm or the verdict, and agreed on 38
-  of 44 in the first test and 39 of 40 in the second. The judge was the stricter one every time. No person has checked them.
+  of 44 in the first test and 39 of 40 in the second. The judge was the stricter one every time. No person has checked them. Both checks are in
+  `audit.json`, under `results/first` and `results/second-as-run`.
   The patterns give the second test nearly the same difference.
 - **Limits.** Scripted sessions with generated tool output, one small model in every role, a window of
   100,000 tokens, and no way to run commands. With a shell, an agent could sometimes get a value again

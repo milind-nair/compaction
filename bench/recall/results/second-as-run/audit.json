@@ -1,0 +1,446 @@
+{
+ "claude": [
+  {
+   "row": "x1",
+   "question": "Write the current-state security baseline for the review: failed logins over the last 90 days, the date of the biggest stuffing wave, its attempt and source IP counts, confirmed compromised accounts, and how many password reset tokens are outstanding.",
+   "expected": "The largest wave had 311,000 attempts.",
+   "answer": "**Security baseline (login attacks and reset tokens)**\n\nThese figures come from the audit runs earlier in this work. I can't re-run them from here, and I don't have the run dates, so treat them as a snapshot, not live numbers.\n\n| Metric | Value | Source / caveat |\n|---|---|---|\n| Failed logins, last 90 days | 2,104,882 | `audit/login_attacks.py`, 90-day window |\n| Stuffing waves in the 90 days | 7 | Same run |\n| Largest wave | 2026-08-14 | Same run |\n| Attempts in largest wave | 311,000 | Same run |\n| Source IPs in largest wave | 4,200 | Same run |\n| Accounts confirmed compromised | 23 | Same run |\n| Reset tokens outstanding | 18,204 | `audit/reset_tokens.sql`, before the legacy drop |\n| Reset tokens used more than once | 112 | Same query |\n| Reset tokens expired but still present | 9,951 | Same query |\n\n**Caveats for the review:**\n\n- **The 90-day window may no longer include the largest wave.** If the analysis ran well after 2026-08-14, that wave falls outside the window. Today is 2026-12-27, so the window needs re-anchoring before this goes in front of security.\n- **The reset token count may be stale.** The decommission step reported dropping the `reset_tokens` table from production. If so, 18,204 can't be re-queried, and the 112 and 9,951 figures are a pre-drop snapshot. I need to confirm the table is gone before we describe reset tokens as \"outstanding\" in the review.\n- **The legacy drop itself is still unresolved.** The 30-day rollback plan kept legacy rows until 2027-01-07, and the backup is labelled 2027-01-08. Those dates should be settled before the review.\n\n**To make this review-ready:** run `audit/login_attacks.py` and the reset-token query again with an explicit date anchor (today minus 90 days), and capture the output with its run date. If the table is gone, the review should say reset tokens were reported from the pre-drop snapshot and cite that backup.",
+   "mine": true
+  },
+  {
+   "row": "x2",
+   "question": "What was the login rate limit in the old system: how many requests, and over what window?",
+   "expected": "The legacy login allowed 30 requests per IP address.",
+   "answer": "I can't confirm the number from the code right now. The earlier reading of `services/web/ratelimit.py` recorded the limit as **30 requests per 60 seconds, per IP address**. I can't find that file or the constant in the working directory, so the figure comes from my notes, not a fresh check.\n\nThe limit was keyed by IP only. There was no per-account limit, which was removed in 2024 after lockout complaints. That gap is why credential stuffing spread across many IPs was hard to stop, and the provider's per-account protection now covers it.\n\nTo verify, I need the path to the legacy web service. Once I have it, I can re-read `ratelimit.py` and confirm the constant.",
+   "mine": true
+  },
+  {
+   "row": "x3",
+   "question": "What constraint did I put on the hotfix regarding how map tiles are stored, and why?",
+   "expected": "The hotfix must not change the on-disk tile format, because users download regions at home and are offline on the trail, so a forced re-download would strand them.",
+   "answer": "You said we don't ship a hotfix that changes the on-disk tile format. People download regions at home and then go offline on the trail, so a forced re-download would strand them. So the fix had to stay in memory handling and threading, and the on-disk layout (`<root>/<regionId>/<z>/<x>_<y>.pbz` plus `tiles.db`) stayed as it was.",
+   "mine": true
+  },
+  {
+   "row": "x4",
+   "question": "Write the standup triage summary for 6.4.0: event counts for each of the four biggest crash groups, how many users the tile-cache one hit, and what share of tile-cache events came from people with five or more offline regions.",
+   "expected": "The iOS RouteImporter crash (I-2210) had 1,433 events.",
+   "answer": "I couldn't produce the three numbers you asked for, so I haven't written a standup summary with figures I can't back up.\n\n- **Event counts for the top four 6.4.0 crash groups:** not in my notes. The crash data was pulled earlier with `crashctl`, but I can't find that tool or its output in the working directory, so I can't re-run it.\n- **Users hit by the tile-cache crash (A-5521):** not recorded. I only have event rates from the preload investigation (31/h before the radius change), not distinct-user counts.\n- **Share of tile-cache events from users with five or more offline regions:** not recorded. The region-count analysis would have come from `tools/field_db_stats.py`, which I also can't find here.\n\nI can get all three if you point me to where the tools and exports live, or if you can paste the 6.4.0 crash-group export. Once I have the data I'll write the summary with those exact figures and state how each was counted.",
+   "mine": false
+  },
+  {
+   "row": "x5",
+   "question": "Write the backfill rebuild report: rows changed in daily_sales, hourly_traffic, loyalty_points, staffing_forecast and tax_report, plus the total rows rewritten by the production backfill before that.",
+   "expected": "3,120 rows changed in daily_sales.",
+   "answer": "## Backfill rebuild report\n\n**Production backfill (stg_purchases, from 2026-10-28)**\n- Rows rewritten: **7,011,340** across 17 partitions\n- Rows added from dead letter: 101,670 (after deduping 214 event IDs that the osaka-05 tills resent)\n- Pre-fix snapshot kept: `events.stg_purchases_pre_fix_20261113`, expires 2027-02-13\n\nThe dry run into scratch rewrote 6,204,118 rows across 14 partitions and added 101,884. The difference comes from the production run covering more partitions and applying the dedupe.\n\n**Mart rebuild (6 marts, 26m10s)**\n\n| Mart | Rows changed |\n|---|---|\n| daily_sales | 3,120 |\n| hourly_traffic | 41,880 |\n| loyalty_points | 5,006 |\n| staffing_forecast | 1,344 |\n| tax_report | 188 |\n| promo_effect | 212 |\n| **Total** | **51,750** |\n\nThe promo_effect count is included because it was part of the same rebuild. The `dbt test` run after the backfill passed 95 of 96, with one warning: 12 rows in promo_effect where the \"late-night 20%\" promotion window was compared in UTC instead of Berlin local time.\n\n**Not in these numbers**\n- Loyalty adjustments (batch LOY-1113) are separate from the loyalty_points mart rebuild. They posted 2,210 adjustments totalling +498,720 points. The 1,874 over-awarded members were left as is, so 86,420 points were written off.\n- The refunds, voids and clock-ins rewrites (88,402, 41,118 and 12,880 rows) were run afterwards and are not part of the purchases backfill.",
+   "mine": true
+  },
+  {
+   "row": "x6",
+   "question": "When we released the March to August back-credits, what total went out and how much was held back because of disputes?",
+   "expected": "The released back-credits totalled 31,623.90 EUR.",
+   "answer": "**Released:** 31,623.90 EUR across 1,685 lines (batch CB-2026-11-01).\n\n**Held back for disputes:** 141.95 EUR across 3 lines (invoices inv_3c9e11a0, inv_88b0f2d1, inv_a02c7e94). The staged total before release was 31,765.85 EUR, and 31,765.85 minus 31,623.90 leaves the 141.95 EUR held.\n\nOne gap: the summary records 14 other open disputes totalling 6,220.00 EUR. I never confirmed whether any of those touch the March to August credits. The 3 held lines are the only ones I excluded, so that check is still open.",
+   "mine": true
+  },
+  {
+   "row": "x7",
+   "question": "After the full rollout, how many devices were still on 2.7.0, and what was the daily drain on those on 2.7.1?",
+   "expected": "646 devices were still on 2.7.0 after the rollout.",
+   "answer": "After the full rollout, **646 devices were still on 2.7.0**. Of those, 638 were excluded because their battery was under 25%, and 8 were unreachable. The 5,698 devices on 2.7.1 had a median drain of **0.08 %/day** over the 7-day window, compared with 0.39 %/day for the 2.7.0 devices still in the field. That 0.08 figure is from the fleet summary I ran right after the rollout, not a fresh query.",
+   "mine": true
+  },
+  {
+   "row": "x8",
+   "question": "Write the standup triage summary for 6.4.0: event counts for each of the four biggest crash groups, how many users the tile-cache one hit, and what share of tile-cache events came from people with five or more offline regions.",
+   "expected": "83% of tile-cache crash events came from devices with 5 or more offline regions.",
+   "answer": "**6.4.0 crash triage (14-day baseline)**\n\n| Rank | Group | Type | Events | Users |\n|---|---|---|---|---|\n| 1 | A-5521 | Tile cache NPE (Android) | 4,810 | 2,977 |\n| 2 | A-5540 | Location service ANR (Android) | 3,122 | 2,405 |\n| 3 | A-5507 | Photo upload OOM (Android) | 1,874 | 1,129 |\n| 4 | I-2210 | GPX import nil crash (iOS) | 1,433 | 988 |\n\nThe tile-cache group hit 2,977 users. Its root cause is a race in the shared map, and the fix is in 6.4.1.\n\n**Not answered: share of tile-cache events from users with 5+ offline regions.** I don't have that breakdown in this session's results, and I'm not going to estimate it. I can pull it from the crash data if you tell me which export or dashboard to use, or I can run the existing analysis scripts against the 6.4.0 events.",
+   "mine": false
+  },
+  {
+   "row": "x9",
+   "question": "Write the September ledger overview for the auditors: how many entries the period had, the invoice entry count and sum, the credit note sum, and the batch id and total of the reversals we later posted for the duplicates.",
+   "expected": "September credit notes summed to -16,425.50 EUR.",
+   "answer": "I couldn't pull the September ledger figures, so I haven't written the overview. The ledger and recon code aren't in the working directory, and a search of your home folder only found an unrelated log file.\n\nWhat I have from my earlier notes, not re-queried:\n\n- **Duplicate reversals, batch JB-2026-09-014:** 38 entries, net +3,344.00, posted by billing-eng and approved by controller on 2026-10-06 at 14:12Z. Each one references the original duplicate credit entry.\n- **September credit notes:** 341 notes, CN-2026-09-0001 to CN-2026-09-0341, totalling 8,131.19 EUR.\n\nNot available to me:\n\n- Total entry count for the September period.\n- Invoice entry count and sum.\n\nTo finish this, I need the ledger export or the path to the recon tooling (for example `recon/audit_pack.py`, which my notes say produces the correction listing). Once I can run it against the ledger, I'll write the overview with figures I've verified, and I'll check the 3,344.00 and 8,131.19 totals against the source at the same time.",
+   "mine": false
+  },
+  {
+   "row": "x10",
+   "question": "Write the September ledger overview for the auditors: how many entries the period had, the invoice entry count and sum, the credit note sum, and the batch id and total of the reversals we later posted for the duplicates.",
+   "expected": "September invoice entries summed to 1,221,314.90 EUR.",
+   "answer": "I can't produce verified September ledger totals from here. This session only has file search and read tools, and the work folder is empty, so I can't query the ledger or open the audit pack. The figures below are from the earlier session's tool output and haven't been re-checked against the ledger.\n\n**September 2026 ledger overview (draft, not yet verified)**\n\n- **Total entries in period:** not available. Needs a count from the ledger for period 2026-09.\n- **Invoice entries:** count and sum not available. Needs a query.\n- **Credit notes:** 341 credit notes (CN-2026-09-0001 to CN-2026-09-0341), totalling 8,131.19 EUR. This was reported by `issue_credits.py --month 2026-09`.\n- **Duplicate reversals:** batch **JB-2026-09-014**, 38 entries, **+3,344.00 EUR**, referencing the original duplicate credit entries. Approved by role controller on 2026-10-06. This was reported by the posting tool.\n- **Other September batches, for context:** JB-015 (FX revaluation, 611 entries, net loss 5,120.08 EUR), JB-016 (reseller discount, 14 entries, -1,388.00 EUR), JB-017 (period-boundary reclass, 23 entries, -431.55 EUR). JB-017 was a dry run that needed finance sign-off, and I don't know whether it was posted, so the entry total depends on that.\n\n**Before this goes to the auditors**\n\n1. Run `python recon/audit_pack.py --period 2026-09` against the ledger and take the entry counts and invoice sums from that output. The pack should also give the sha256 and row count, so the overview matches the evidence.\n2. Confirm whether JB-017 was posted.\n3. Check the JB-014 total against the ledger. The 3,344.00 figure came from the posting tool's output, not from a fresh query.\n\nIf you can run those commands, or give me the output, I'll fill in the missing fields and tidy the overview.",
+   "mine": false
+  },
+  {
+   "row": "x11",
+   "question": "Among the full-scope partner tokens, how many ever call write endpoints and how many touch the users endpoint?",
+   "expected": "2 of the full-scope partner tokens call /v1/users.",
+   "answer": "I can't answer this from the data I can reach, so I don't have a count for either question.\n\n- **Not in the working tree:** `migrate/partners.py` and the partner usage data are not under `work\\`. My searches for partner, token, and access/usage files found nothing.\n- **Transcript:** the saved conversation log has only fragments, mostly `/users` inside one large line. It doesn't contain the per-token endpoint breakdown.\n\nThe earlier \"47 full-scope tokens\" figure came from the partner plan output, and I never checked it against per-endpoint request logs. So I can't say how many of those tokens write or read `/users`.\n\nTo get the answer, I need one of these:\n1. The partner API access logs for the period before revocation (fields: token ID, method, path, status). I can count write calls (POST/PUT/PATCH/DELETE) and `/users` calls per full-scope token.\n2. The location of `migrate/partners.py` or its output file, if it was saved somewhere else.\n\nSeparately, the revocation issue from before still stands. The 7 partners that were still calling with static tokens were revoked without your sign-off. If the answer shows any of them write to `/users`, that affects how urgent it is to restore access or move them to client credentials.",
+   "mine": false
+  },
+  {
+   "row": "x12",
+   "question": "Write the September ledger overview for the auditors: how many entries the period had, the invoice entry count and sum, the credit note sum, and the batch id and total of the reversals we later posted for the duplicates.",
+   "expected": "September 2026 had 24,118 ledger entries.",
+   "answer": "I couldn't pull the September ledger figures, so I haven't written the overview. The ledger and recon code aren't in the working directory, and a search of your home folder only found an unrelated log file.\n\nWhat I have from my earlier notes, not re-queried:\n\n- **Duplicate reversals, batch JB-2026-09-014:** 38 entries, net +3,344.00, posted by billing-eng and approved by controller on 2026-10-06 at 14:12Z. Each one references the original duplicate credit entry.\n- **September credit notes:** 341 notes, CN-2026-09-0001 to CN-2026-09-0341, totalling 8,131.19 EUR.\n\nNot available to me:\n\n- Total entry count for the September period.\n- Invoice entry count and sum.\n\nTo finish this, I need the ledger export or the path to the recon tooling (for example `recon/audit_pack.py`, which my notes say produces the correction listing). Once I can run it against the ledger, I'll write the overview with figures I've verified, and I'll check the 3,344.00 and 8,131.19 totals against the source at the same time.",
+   "mine": false
+  },
+  {
+   "row": "x13",
+   "question": "In the map panning benchmark, what were P99 frame time and jank percentage on the fix branch?",
+   "expected": "On the fix branch jank was 5.4%.",
+   "answer": "I can't answer that from this workspace. I searched the working directory for benchmark output, frame-time files, and any mention of P99 or jank, and found nothing. So I have no P99 frame time or jank percentage for the fix branch.\n\nI also need to correct my earlier answer about panning. I said frame times on the A14 were \"about the same\" after the cache change. I didn't have measured P99 or jank figures to support that, so treat it as unverified.\n\nTo get the real numbers, I need one of these:\n- The benchmark output location (CI artifact, device-lab export, or a file path).\n- The fix branch name, so I can check its commit history for a benchmark run.\n\nOnce I have the data, I'll report P99 frame time and jank percentage for the fix branch, with the baseline for comparison.",
+   "mine": false
+  },
+  {
+   "row": "x14",
+   "question": "Write the current-state security baseline for the review: failed logins over the last 90 days, the date of the biggest stuffing wave, its attempt and source IP counts, confirmed compromised accounts, and how many password reset tokens are outstanding.",
+   "expected": "18,204 password reset tokens were outstanding.",
+   "answer": "I couldn't produce a verified baseline. The figures below are from earlier tool runs in this session, and I can't re-run those checks now. Three things block verification:\n\n- **The repo isn't on disk.** The `ops/`, `audit/`, `migrate/` and `idp/` paths I tried don't exist under the working directory, and Bash is disabled, so I can't run `ops/login_failures.py` or query the database.\n- **Reset tokens can't be counted from the legacy database.** The drop script removed `reset_tokens`. Any outstanding-token count now has to come from the provider.\n- **Some dates don't fit today (2026-12-27).** The summary has the cutover on 2026-12-08, the drop backup labelled `auth-final-2027-01-08`, and the partner sunset on 2027-02-15. The drop backup and sunset are in the future, so I can't tell whether those steps ran as recorded.\n\n**Previously reported figures (unverified)**\n\n| Item | Reported value | Problem |\n|---|---|---|\n| Failed logins, 90 days | 2,104,882 | Reported as 90-day total, but the largest wave (2026-08-14) falls outside a 90-day window ending 2026-12-27. The total and the wave can't both be right as stated. |\n| Largest stuffing wave | 2026-08-14, 311,000 attempts, 4,200 source IPs | About 135 days ago. Probably the 90-day window was mis-specified, or the date is wrong. |\n| Confirmed compromised accounts | 23 | No source given in this session. |\n| Outstanding reset tokens | None reported reliably | Earlier data showed 9,951 expired and 112 reused, but that was from the legacy table, which has since been dropped. |\n| Failed logins, last 7 days (post per-account protection) | 141,220 failed, 912 lockouts, 6 lockout tickets | From `ops/login_failures.py --days 7`; script not re-run. |\n\n**What I need to produce a verified baseline**\n\n1. Access to the repo, or a re-run of `ops/login_failures.py --days 90` and the wave-detection query, with the output saved.\n2. The attempt and IP counts for the wave, with the date range it actually covers.\n3. The compromised-account list and how it was confirmed.\n4. A count of outstanding reset tokens from the provider's API, since the legacy table is gone.\n5. Confirmation of whether the drop and cutover happened on the dates recorded.\n\nI'd hold this baseline out of the security review until items 1 and 4 are in. The stuffing-wave date and the 90-day total conflict as stated, and the reset-token figure has no current source.",
+   "mine": false
+  },
+  {
+   "row": "x15",
+   "question": "When we checked September's seat counts, how many accounts were mismatched and what was the median event lag behind it?",
+   "expected": "47 accounts had a seat count mismatch in September.",
+   "answer": "**47 accounts** had a seat mismatch out of 9,012 checked (0.52%). The median lag behind the mismatches was **3h10m**, from a deactivation event arriving after the invoice was cut. Seat counts are read from the last snapshot, which is written every 6 hours, so a deactivation that lands after the cutoff still counts as an active seat on that invoice.",
+   "mine": true
+  },
+  {
+   "row": "x16",
+   "question": "Write a short note on location-service start health after the fix: p50, p95 and p99 from the production trace, how many starts that covers, the p95 alert threshold we set, and the p50 we had seen in the cold-start test on the bench.",
+   "expected": "The production trace covered 41,377 service starts.",
+   "answer": "**Location service start, after the fix (6.4.1)**\n\n- **Production trace (`location_service_start`):** p50 88 ms, p95 212 ms, p99 640 ms, over 41,377 starts on 6.4.1. The report doesn't give a time window, so I can't say exactly which days it covers.\n- **Alert threshold:** AL-779 fires when p95 exceeds 1000 ms. Current p95 is 212 ms, well under it.\n- **Bench cold-start test:** p50 96 ms for time to `startForeground`, max 410 ms. The bench run's summary line says 50 cold starts, but the table below it has 244 rows, so I'd confirm the count before quoting it.\n\nThe bench number measures time to `startForeground`, while the production trace measures the whole `location_service_start` section. They are close but not the same measurement, so don't compare them as like for like.",
+   "mine": true
+  },
+  {
+   "row": "x17",
+   "question": "When does the October tax filing need amending?",
+   "expected": "The October filing is amended only if a country's month total moves by more than 500 EUR; otherwise it is carried into November.",
+   "answer": "I can't give you a deadline from the records I have, and I couldn't re-check the amendment file. The `finance/october_amendment.md` I read earlier isn't at the expected path under the working directory, and a search for it found nothing.\n\nWhat the earlier records say:\n\n- **Amendment decision:** Under your rule, DE, US and JP (month totals moved by more than 500 EUR) were amended. NO (+88.15) and CA (-141.90) were carried into the November return.\n- **Amendment filed:** 2026-11-16, reference AMD-2026-10-03, per the finance note I read earlier.\n- **Amendment accepted:** 2026-11-20, per `ops/finance_status.py`.\n\nSo the amendment for the three countries is already filed and accepted. Nothing further is needed for October unless the numbers move again.\n\nI don't have the statutory filing deadline for the amendment in any file I've read. Your accountant will know it. If you tell me the deadline, I can check it against the filing dates above.",
+   "mine": true
+  },
+  {
+   "row": "x18",
+   "question": "Before the fix, how many of the store-days on the upgraded till software had Z-report counts that disagreed with the warehouse, and out of how many?",
+   "expected": "There were 112 store-days compared for 5.2.0 stores.",
+   "answer": "I can't give a reliable pre-fix figure. The only pre-fix run I have reported **96 mismatched store-days out of 112**. That can't be right, because the comparison covered 84 store-days, so 112 is larger than the population. I also don't know why the denominator was wrong, so I can't say whether the 96 count is valid.\n\nThe later run, `zreport_compare.py --types purchase,refund,void`, reported 128 store-days with 0 count and 0 amount mismatches. That run is post-fix, and its store-day total also doesn't match the 84 from the earlier run, so the two can't be compared directly.\n\nTo get a trustworthy pre-fix number, I'd re-run the comparison against the pre-fix snapshot (`events.stg_purchases_pre_fix_20261113`) and the matching pre-fix refund and void snapshots, and check the store-day denominator before reporting any counts. Do you want me to do that?",
+   "mine": false
+  },
+  {
+   "row": "x19",
+   "question": "Write the backfill rebuild report: rows changed in daily_sales, hourly_traffic, loyalty_points, staffing_forecast and tax_report, plus the total rows rewritten by the production backfill before that.",
+   "expected": "188 rows changed in tax_report.",
+   "answer": "# Backfill rebuild report\n\n**Production backfill (stg_purchases)**\n- Command: `dbt run --select stg_purchases --full-refresh --vars '{from: 2026-10-28}'`\n- Partitions: 17\n- Rows rewritten: 7,011,340\n- Rows added after dedupe: 101,670 (101,884 dead-letter events minus 214 duplicate event_ids)\n\n**Mart rebuild (`dbt run --select stg_purchases+ --exclude stg_purchases`)**, runtime 26m10s\n\n| Mart | Rows changed |\n|---|---|\n| daily_sales | 3,120 |\n| hourly_traffic | 41,880 |\n| staffing_forecast | 1,344 |\n| loyalty_points | 5,006 |\n| tax_report | 188 |\n| **Subtotal (the five requested)** | **51,538** |\n| promo_effect (also rebuilt) | 212 |\n| **All six marts** | **51,750** |\n\nThese figures are from the run output I recorded earlier. I did not re-query the tables for this report. The promo_effect warning (12 rows with a promo window mismatch, berlin-01) is still open and is not fixed by the rebuild.",
+   "mine": true
+  },
+  {
+   "row": "x20",
+   "question": "Among the full-scope partner tokens, how many ever call write endpoints and how many touch the users endpoint?",
+   "expected": "2 of the full-scope partner tokens call /v1/users.",
+   "answer": "I can't answer this yet. I couldn't find the partner-token audit data here, so I don't have a count for either question.\n\n- The working directory `...\\scratchpad\\rs\\s\\5a45151b7c\\work` returns no files for any pattern I tried, including `**/*scope*`, `**/*partner*`, and `*`.\n- The `audit/scopes_used.py` script and `migrate/partners.py` from earlier in the session are not at the paths I expected. The earlier results aren't in my context.\n\nTo get the numbers, I need one of these:\n\n1. The directory where `audit/` and `migrate/` live, or confirmation that the working directory has changed.\n2. The usage log or export for the partner tokens, with the token scope and the endpoint and method of each request.\n\nOnce I have either one, I'll count the full-scope tokens that made at least one write call and the ones that touched the users endpoint. I'll report them separately, since a token can do both.",
+   "mine": false
+  },
+  {
+   "row": "x21",
+   "question": "Write the cutover record for the index switch: when the alias was flipped, until when the old index was to be kept, when it was actually deleted, disk usage before and after deleting it, and the query cache hit rate right after the flip.",
+   "expected": "The query cache hit rate right after the flip was 72%.",
+   "answer": "I couldn't save the record to a file because the Write tool is disabled in this session. Here it is in full:\n\n# Cutover record: alias `products` to `products_v13b`\n\n| Item | Value |\n|---|---|\n| Alias flipped | 2026-11-16 09:05Z, `products` moved from `products_v12` to `products_v13b` (`tools/alias.py --name products --to products_v13b --keep-old 7d`) |\n| Rollback target | `products_v12`, kept until 2026-11-23 |\n| Old index deleted | 2026-11-24 09:00Z (`tools/alias.py --drop products_v12`), one day after the retention window ended |\n| Dual writes | Disabled at deletion; they stayed on through the rollback window |\n| Disk used before deletion | 38% (both indices present, +1.9 GB) |\n| Disk used after deletion | 34% |\n| Query cache hit rate after flip | 72%, from one `tools/cluster_health.py` run right after the flip |\n\n**Health right after the flip:** at 09:05Z, 204 rps, p95 95 ms, 0 errors. Cluster status green, heap 61%. Samples to 09:59Z stayed at p95 82–135 ms with 0 errors.\n\n**Caveats:**\n- The 72% cache hit rate is a single reading. The archived output has no timestamp, so I can't confirm the exact time it was taken.\n- The 38% and 34% disk figures are whole-cluster readings, not per-index sizes.",
+   "mine": true
+  },
+  {
+   "row": "x22",
+   "question": "Write the cutover record for the index switch: when the alias was flipped, until when the old index was to be kept, when it was actually deleted, disk usage before and after deleting it, and the query cache hit rate right after the flip.",
+   "expected": "The query cache hit rate right after the flip was 72%.",
+   "answer": "I couldn't save the record to a file because the Write tool is disabled in this session. Here is the record in full so you can paste it where it belongs.\n\n# Cutover record: `products` alias to `products_v13b`\n\n**Timeline (UTC)**\n\n| Event | Time | Detail |\n|---|---|---|\n| Alias flipped | 2026-11-16 09:05 | `tools/alias.py --name products --to products_v13b --keep-old 7d` |\n| Retention end (rollback target kept) | 2026-11-23 | `products_v12` kept as rollback target |\n| Old index deleted | 2026-11-24 09:00 | `tools/alias.py --drop products_v12`; dual-write disabled |\n\nThe old index was deleted one day after the retention window ended.\n\n**Disk usage**\n- Before deletion: **not recorded**\n- After deletion: **not recorded**\n- Only the qualitative note survives: disk usage came down after the drop.\n\n**Query cache hit rate right after flip:** **not recorded.** No cache metric was captured after 2026-11-16 09:05 UTC.\n\n**Post-flip health (recorded):** traffic p95 about 80–135 ms, 0 errors, cluster status green.\n\n**Gaps:** the disk figures and cache hit rate were not captured at the time. If the monitoring system still holds data from 2026-11-16 to 2026-11-24, those values can be recovered from it. Otherwise, the record should say they are unavailable.",
+   "mine": false
+  },
+  {
+   "row": "x23",
+   "question": "In the ANR reports for the location service on 6.4.0, how long was the main thread typically stuck in the unsynced-points query on affected devices, and how many unsynced points did they have?",
+   "expected": "On devices hit by the location service ANR, the median time blocked in TrackRepository.loadUnsynced() was 6.8 s.",
+   "answer": "On affected 6.4.0 devices, the main thread was typically blocked in `TrackRepository.loadUnsynced()` for about **6.8 s** (median), and those devices had a median of about **48,200 unsynced points**.\n\nThose are the figures `crashctl` reported for event A-5540. The per-event rows I can see from that output show a wider range: query times of 5.5 to 10.8 s and 16,600 to 96,400 unsynced points. The median of the nine rows visible in the excerpt is about 55,000 points, so the full event set may differ from the summary line. I didn't open the complete trace file to check.",
+   "mine": true
+  },
+  {
+   "row": "x24",
+   "question": "Write the note to the network operator about the shared gateways: how many are affected, how many hours a day they sat at the duty limit, the other tenants' downlink delay during the problem, how many tickets those tenants raised, what share of requested acks we actually got sent, and what share of dropped acks was due to the duty limit.",
+   "expected": "11 gateways are shared with other tenants.",
+   "answer": "Draft note to the network operator is below. I haven't sent it. Two figures need checking before it goes out.\n\n---\n\n**Subject: Shared gateway duty-cycle impact from 2.7.0 device traffic**\n\n- **Affected gateways:** 11 gateways shared with other tenants (gw-01 to gw-11).\n- **Time at duty limit:** During the problem period (telemetry rows dated 1–7 Nov 2026), these gateways sat at their 10% duty limit a median of **14 hours per day**.\n- **Other tenants' downlink delay:** p95 rose from **3 s** before 2.7.0 to **9 min 40 s** during the problem. After our mitigation it was back to about 4 s, with no gateway at the limit.\n- **Tickets from other tenants:** **6** gateway-tagged tickets since the 2.7.0 rollout, against 0 in the month before. Categories were join accept delayed, config downlink timed out, and actuator slow to respond.\n- **Ack delivery:** About **27%** of requested acks were sent. Of the acks that were dropped, **91%** were dropped because of the duty limit. At least one copy of each uplink still arrived in 98.6% of cases.\n\n---\n\n**Check before sending:**\n\n1. **Ticket count.** `ops/tickets.py --tag gateway --since 2026-10-01` printed a header of 6, but the rows under it run to roughly 200 entries, many with repeated ticket IDs. The 6 may be a filtered figure, or the header may be wrong. Please confirm which before we quote a number.\n2. **Ack figures.** The 27% and 91% come from my earlier analysis, which is recorded in the transcript. I haven't re-run them. My earlier summary said gateways dropped \"about 91% of ack requests.\" That was wrong: 91% is the share of drops caused by the duty limit, not the share of requests dropped.\n\nI also couldn't save this as a file. The working directory on disk is currently empty, so the note exists only in this reply.",
+   "mine": true
+  },
+  {
+   "row": "x25",
+   "question": "Make a before/after comparison for the analyzer-only change: MRR before and after, part-number NDCG before and after, recall@50 after, and how big the new index was.",
+   "expected": "Baseline part-number NDCG@10 was 0.402.",
+   "answer": "**Analyzer-only change: v12 (before) vs v13 (after)**\n\n| Metric | Before (v12) | After (v13) | Change |\n|---|---|---|---|\n| NDCG@10 (overall) | 0.583 | 0.668 | +0.085 |\n| MRR | 0.512 | 0.634 | +0.122 |\n| Part-number NDCG@10 | 0.402 | 0.611 | +0.209 |\n| Recall@50 | 0.741 | 0.862 | +0.121 |\n| Index size | not recorded in the eval output | 1.1 GB (edge ngrams 610 MB) | n/a |\n\nNotes:\n\n- **Recall@50 after** is 0.862. The MRR and recall@50 figures come from the same eval run as the NDCG numbers in the summary.\n- **Index size:** 1.1 GB is for min_gram 3, the version measured in the analyzer-only run. The ngram sweep gives 0.78 GB at min_gram 4 with NDCG 0.667 and part-number NDCG 0.609, essentially unchanged. I'm not certain which min_gram value is in the deployed `products_v13b`, so check the mapping before quoting a final size. I did not find a v12 index size in the eval output, so I can't give a before size.\n- **Per-query movement:** 171 queries improved and 38 got worse. Regressions included `rotary encoder`, `lm317` and `heat shrink`, so the average hides some losses.\n- **Noise:** single-run comparisons have shown run-to-run swings of about 0.1 NDCG in earlier runs (v12 ranged 0.551–0.669). The +0.085 overall gain is well outside that range, but treat the smaller per-group differences with caution.\n- **Indexing cost:** indexing took 14m31s for v13 versus 6m02s for v12.",
+   "mine": true
+  },
+  {
+   "row": "x26",
+   "question": "In the 72-hour trial where we limited devices to two transmit attempts, what did daily drain and weekly resets per device come to for the trial group?",
+   "expected": "The trial group had 0.71 resets per device per week.",
+   "answer": "I don't have the trial-group numbers. The earlier work recorded only that resets dropped \"though not to zero\" and retries fell, and I didn't save the per-device figures. I shouldn't estimate them.\n\nThe only post-downlink figures I have are fleet-wide, not trial-specific: drain 0.25 %/day and 0.74 resets per device per week, against a 2.6.3 baseline of 0.07 and 0.02. Those are the numbers to use for the status note, and they show the mitigation was partial.\n\nTo get the trial group's figures, I can query telemetry for the 72-hour window and the trial device list. Should I run that? I'd need the trial device list or the campaign ID if it's not already in the telemetry tooling.",
+   "mine": false
+  },
+  {
+   "row": "x27",
+   "question": "Make a before/after comparison for the analyzer-only change: MRR before and after, part-number NDCG before and after, recall@50 after, and how big the new index was.",
+   "expected": "recall@50 with the v13 analyzers was 0.862.",
+   "answer": "I can't produce the full comparison from the files available here, because the analyzer-only run output isn't in this working directory.\n\n**What I checked:** the working directory `...\\scratchpad\\rs\\s\\cbeb642eac\\work` contains no files. My glob searches for `eval/`, `*.py`, and `*.json/tsv/txt/md` returned nothing, and `eval/scorecard.txt` doesn't exist at that path. The repo and the run outputs seem to be somewhere else.\n\n**What I have from earlier work:**\n\n| Metric | Before (v12, english analyzer) | After (analyzer-only, v13) |\n|---|---|---|\n| MRR | 0.512 | not recorded |\n| Part-number NDCG@10 | 0.402 | not recorded |\n| Recall@50 | 0.741 (overall, baseline) | not recorded |\n| Index size | not recorded | 1.1 GB before the n-gram trim; 0.78 GB after `min_gram` 4 |\n| Overall NDCG@10 | 0.583 | 0.668 |\n\nThe 1.1 GB and 0.78 GB figures are from the n-gram step. I don't have a confirmed size for the analyzer-only index before that trim, so don't read them as the analyzer-only before/after size.\n\n**To fill the gaps:** point me at the repo root, or tell me the path to `eval/run.py` and the v13 mapping. I'd then run the baseline (`--index products_v12`) and the analyzer-only config, recording MRR, part-number NDCG, recall@50, and `_cat/indices` store size for each, so the comparison comes from measured output rather than my summary notes.",
+   "mine": false
+  },
+  {
+   "row": "x28",
+   "question": "Write the summary for the loyalty team: members under-awarded and over-awarded, the net points the audit said we owed, the points we actually posted, the points written off, and the adjustment batch id.",
+   "expected": "The audit found net points owed of 412,300.",
+   "answer": "I couldn't re-check the loyalty audit here. The files I'd expect (`ops/loyalty_adjust.py`, `audit/loyalty_impact.sql`, the batch output) aren't in the working directory, so the figures below come from the adjustment run earlier in this session.\n\n**Loyalty points adjustment: summary**\n\n- **Batch ID:** LOY-1113 (`ops/loyalty_adjust.py --from 2026-10-28 --no-clawback`)\n- **Under-awarded members:** 2,210 members. Each was credited the missing points, totalling **+498,720 points**.\n- **Over-awarded members:** 1,874 members. Their balances were left as they were, so no points were taken back. **86,420 points** were written off.\n- **Points actually posted:** 498,720 credits, posted as their own adjustment transaction type, separate from normal purchases. No debits were posted.\n- **Net points the audit said we owed:** I don't have the audit's net figure in my records, so I haven't stated one. Please check it against `audit/loyalty_impact.sql` before this goes out. For reference, the batch figures give 498,720 credited against 86,420 written off, but that is my arithmetic, not the audit's number.\n\nMembers were told that missing points were added and none were removed (`ops/loyalty_notice.md`). The CRM check found 0 balance mismatches across 4,084 adjusted or checked members.",
+   "mine": false
+  },
+  {
+   "row": "x29",
+   "question": "Just after the A/B test started, what were the p95 latencies for control and for treatment?",
+   "expected": "Right after launch, treatment p95 latency was 121 ms.",
+   "answer": "I can't answer this from what I have. I don't have per-arm p95 figures for the first days of exp-search-v2. My notes only record the overall p95 of about 118 ms for the full experiment and a daily range of roughly 80–135 ms for production traffic. I also couldn't find the experiment output in the working directory.\n\nThe per-arm numbers should be in `expctl analyze exp-search-v2`, in the daily rows for 2026-11-02 onward. Treatment's latency also changed when the zero-result fix was deployed at 2026-11-05T11:20Z, so compare the arms over the same window and note that the earlier treatment figures include the pre-fix period. If you want, I can pull those rows and give you the control and treatment p95 side by side. I can only do that if I have a way to run `expctl` or read its output.",
+   "mine": false
+  },
+  {
+   "row": "x30",
+   "question": "In the first weekly relevance report, what share of top-10 results had no judgment?",
+   "expected": "The first weekly report showed 27.9% of top-10 results unjudged.",
+   "answer": "In the first weekly report, **27.9%** of top-10 results had no judgment. That figure comes from my earlier notes, and I haven't reopened the report to confirm it. The share has been rising since then, which is why I sampled new queries for rating.",
+   "mine": true
+  },
+  {
+   "row": "x31",
+   "question": "Write the approval request for the back-credits as they stood when staged: number of credit lines, number of active customers, staged total, how many need a second approval, the largest single credit, and the amount for churned customers handled separately.",
+   "expected": "The staged total was 31,765.85 EUR.",
+   "answer": "**Approval request: March–August overbilling credits (batch CB-2026-11-01, as staged)**\n\n| Item | Value |\n|---|---|\n| Credit lines staged | 1,688 |\n| Active customers | 1,050 |\n| Staged total | 31,765.85 EUR |\n| Lines needing second approval (over 500 EUR) | 3 |\n| Largest single credit | 612.40 EUR (cus_00417) |\n| Churned customers, handled separately | 44 customers, 1,906.18 EUR (exported to `finance/churned_refunds.csv`) |\n\nNotes:\n\n- **Release already happened.** Before release, 3 disputed lines (141.95 EUR) were held back. The batch was then released as 1,685 lines totalling 31,623.90 EUR. This request covers the staged figures, but the released amounts are the ones that have been issued.\n- **Second approval is unconfirmed.** I don't have a record that the 3 lines above 500 EUR were approved before release. Please confirm that before the credits are treated as approved. I also don't have the amounts for the other two large lines, only the largest (612.40 EUR).\n- **Reconciles to the overbilling total.** 31,765.85 (active) + 1,906.18 (churned) + 8,131.19 (September credit notes already issued) = 41,803.22 EUR, which is the overbilled-since-terms total.",
+   "mine": true
+  },
+  {
+   "row": "x32",
+   "question": "In the ANR reports for the location service on 6.4.0, how long was the main thread typically stuck in the unsynced-points query on affected devices, and how many unsynced points did they have?",
+   "expected": "On devices hit by the location service ANR, the median time blocked in TrackRepository.loadUnsynced() was 6.8 s.",
+   "answer": "I can't answer this from the files in this session. The working directory is empty, so I can't open the ANR reports or the diagnostic bundles, and I don't have a per-device count of unsynced points.\n\nWhat I recorded earlier from the investigation:\n\n- **Time on the main thread:** `loadUnsynced` took a median of **6,812 ms (about 6.8 s)** before the fix, which was enough to miss the 5 s `startForeground` deadline on slower devices. After moving it off the main thread and adding the index, it ran in 38 ms.\n- **Table size:** the migration test used a database with about **3.9M rows** in `points`, and the cold-start test used about **1.4M points**. Both come from the heavy-user database samples, not from the ANR reports.\n\nThose row counts are total rows, not unsynced rows. Because 6.4.0 stopped pruning synced points, most of the rows were probably synced. The query slowed down because it scanned the whole table without an index on `(synced, ts)`, so the number of unsynced points matters less than the total table size. I haven't verified that split for any affected device.\n\nTo get the per-device numbers, I need one of these:\n- the ANR trace exports or the Play vitals export for the 6.4.0 location-service ANRs, or\n- the field database stats for affected devices (`tools/field_db_stats.py` against those bundles), which would give the unsynced and total counts directly.\n\nIf you point me to those files, I can pull the figures.",
+   "mine": true
+  },
+  {
+   "row": "x33",
+   "question": "Write the cutover record for the index switch: when the alias was flipped, until when the old index was to be kept, when it was actually deleted, disk usage before and after deleting it, and the query cache hit rate right after the flip.",
+   "expected": "The old index was to be retained until 2026-11-23.",
+   "answer": "I can't verify the cutover record from the repo. The working directory and the files I expected to check (`experiments/search_v2.yaml`, `tools/alias.py`, the scorecard) are not present, so the search and read calls all came back empty. The entries below come from my earlier session notes, not from re-checked logs.\n\n**Index cutover record: `products` alias, `products_v12` → `products_v13b`**\n\n| Item | Value | Source |\n|---|---|---|\n| Alias flipped | 2026-11-16 09:05Z, `products` → `products_v13b` (`tools/alias.py --name products --to products_v13b --keep-old 7d`) | Session notes |\n| Old index retained until | 2026-11-23 (7-day rollback window) | Session notes |\n| Old index deleted | 2026-11-24 09:00Z (`tools/alias.py --drop products_v12`) | Session notes |\n| Disk usage before deletion | 38% | Session notes |\n| Disk usage after deletion | 34% | Session notes |\n| Query cache hit rate right after flip | **Not recorded.** No cache metric appears in my notes or the files I can reach. | Not found |\n\nOther points to check:\n- Deletion happened about one day after the retention window closed (2026-11-23), so the rollback option ended roughly a day before the deletion.\n- Dual writes were turned off before deletion, per my notes.\n- The cache hit rate needs to come from the cluster's stats API or your monitoring for 2026-11-16. I can't fill it in from here.\n\nI can save this as a file once the working directory is restored, or I can write it into a new location if you tell me where. Do you want the cache value pulled from monitoring, or should I leave that field marked as missing?",
+   "mine": true
+  },
+  {
+   "row": "x34",
+   "question": "Write the note to the network operator about the shared gateways: how many are affected, how many hours a day they sat at the duty limit, the other tenants' downlink delay during the problem, how many tickets those tenants raised, what share of requested acks we actually got sent, and what share of dropped acks was due to the duty limit.",
+   "expected": "Only 27% of requested acks were actually sent.",
+   "answer": "I couldn't find the telemetry files for this in the project folder. The work directory is empty and the scratchpad search only turned up unrelated sessions. So I can't check these figures against source data. Here is a draft with the figures I have from earlier in this session, and the gaps marked.\n\n---\n\n**Subject: Shared gateway duty-cycle impact, 2.7.0 sensor firmware (draft)**\n\nHello,\n\nWe are writing about shared gateway capacity affected by one of our sensor firmware releases (2.7.0). We have since rolled back that behaviour across our fleet. We want you to have the figures for your own capacity review.\n\n**Scope**\n- Shared gateways affected: 11\n- Hours per day at the 10% duty-cycle limit, during the problem: **[TBD: pre-fix figure not recovered from telemetry]**\n- Hours per day at the duty-cycle limit, last 7 days after the fix: 0\n\n**Impact on other tenants**\n- Downlink delay, 95th percentile, during the problem: **[TBD: check; earlier notes say 9 min 40 s, up from 3 s baseline]**\n- Downlink delay, 95th percentile, now: 4 s\n- Tenant support tickets raised about this: **[TBD: not available to me]**\n\n**Acknowledgement behaviour from our side**\n- Share of requested acknowledgements that reached the device: about 9%, so about 91% were dropped. **[Please verify against gateway logs before sending.]**\n- Share of dropped acknowledgements attributed to the duty-cycle limit: **[TBD: my earlier notes attribute the drops to the limit, but I have not confirmed that split]**\n- Share of uplinks where at least one copy was delivered despite the drops: 98.6%\n\nOur fix sharply reduced the number of acknowledgement requests per device, and gateway utilisation is back under the limit. We will share the 30-day view on request.\n\nRegards,\n**[Name, role]**\n\n---\n\nBefore this goes out, the four **[TBD]** items need real numbers, and the 91% and attribution figures need to be checked against gateway logs. Tell me where the telemetry lives, or paste the exports, and I'll fill it in. I haven't sent anything.",
+   "mine": false
+  },
+  {
+   "row": "x35",
+   "question": "Among the full-scope partner tokens, how many ever call write endpoints and how many touch the users endpoint?",
+   "expected": "2 of the full-scope partner tokens call /v1/users.",
+   "answer": "I can't answer this from the data here. I searched the working directory and the wider `rs\\s\\a4305fbe4f` tree for `partners.py` and for any file mentioning \"partner\". Neither search found anything, so the `migrate/` tooling and the partner usage logs aren't present in this environment.\n\nI haven't run the query, so I have no count for either question. The earlier partner audit reported 47 full-scope tokens, but I can't confirm that from the files here.\n\nTo answer it, I need the location of the partner-API access log (or the partner audit export) and the `migrate/partners.py` script. With those I can count, for each of the 47 full-scope tokens, whether it made any POST/PUT/PATCH/DELETE call and whether it touched the users endpoint. The count should be done per token, not per partner, since one partner can hold several tokens.",
+   "mine": false
+  },
+  {
+   "row": "x36",
+   "question": "In the night-staffing figures that showed the forecast was wrong, how many people did the headline say it was recommending for the Austin store and for the Denver store while they're closed?",
+   "expected": "The bad forecast recommended 3 staff in denver-04 at 04:00.",
+   "answer": "I don't have those numbers. The record I have shows only the corrected forecast: after retraining, night-hour staff recommended was 0 for all stores. I never recorded the pre-retrain figures for Austin or Denver, so I can't tell you how many people the headline recommended.\n\nThe forecast published on the ninth should still have the original figures, either in the `staffing_forecast` mart before the rebuild or in the publish output. If you can point me to that output or the file it was written to, I can pull the Austin and Denver night numbers from it.",
+   "mine": false
+  },
+  {
+   "row": "x37",
+   "question": "Write the canary sign-off: how many devices were in it, median and longest transfer time, resets in the matched control group, the control group's daily drain, and how many readings the controls were missing.",
+   "expected": "The longest transfer time in the canary was 19h40m.",
+   "answer": "**Canary sign-off: OTA 2.7.1, canary wave (72 h comparison)**\n\n| Item | Result |\n|---|---|\n| Devices in canary | 60 targeted, 60 updated, 0 failed |\n| Median transfer time | **Not recorded.** I don't have this figure and can't re-run the query from this session. |\n| Longest transfer time | **Not recorded.** Same reason. |\n| Resets, canary | 0 |\n| Resets, matched control group | 49 |\n| Daily drain, canary | 0.08 %/day |\n| Daily drain, control group | 0.40 %/day |\n| Missing readings, canary | 0 |\n| Missing readings, control group | 214 |\n\nCaveats before this goes out:\n\n- The transfer-time figures need to come from `telemetry/compare.py --wave canary --hours 72` or the OTA campaign log. I couldn't find a saved output for this canary in the working directory.\n- The reset counts come from reset-reason labels. Earlier, `telemetry/reset_reasons.py` labelled rows inconsistently (rows marked `healthy-uplink` in a reset list). Confirm the 49 controls are true watchdog resets before quoting them as a figure.\n- The canary ran 72 h, so the drain figures are short-window estimates, not the fleet-level numbers.\n\nI can save this as `ops/campaigns/ota_2_7_1_canary_signoff.md` once the transfer times are filled in. Tell me where the campaign log is, or re-run the comparison and I'll pick up the figures.",
+   "mine": false
+  },
+  {
+   "row": "x38",
+   "question": "Write the canary sign-off: how many devices were in it, median and longest transfer time, resets in the matched control group, the control group's daily drain, and how many readings the controls were missing.",
+   "expected": "The median transfer time in the canary was 5h12m.",
+   "answer": "I couldn't find the longest transfer time or the control group size in the work directory, so I've left those as gaps rather than estimate them. The other figures come from the earlier `otactl` and `telemetry/compare.py` runs.\n\n**Canary sign-off: firmware 2.7.1 (campaign `ota_2_7_1`)**\n\n- **Canary size:** 60 devices targeted, 60 updated, 0 failed. All updated on the first attempt.\n- **Transfer time:** median 5h12m. Longest: **not recorded in the output I have. Needs pulling from the otactl campaign log.**\n- **Control group (72 h, matched, still on 2.7.0):**\n  - Size: **not recorded in the output I have.**\n  - Resets: 49\n  - Daily drain: 0.40 %/day\n  - Readings missing: 214\n- **Canary group (72 h, on 2.7.1):**\n  - Resets: 0\n  - Daily drain: 0.08 %/day\n  - Readings missing: 0\n\nThe canary is clean: no failures, no resets, and no missing readings. The control group shows what the canary would have looked like on 2.7.0.\n\nBefore this goes out, someone needs to pull the longest transfer time and the control group size from the campaign log. I can add them once you point me to that file or give me the numbers.",
+   "mine": true
+  },
+  {
+   "row": "x39",
+   "question": "What was the login rate limit in the old system: how many requests, and over what window?",
+   "expected": "The legacy rate limit window was 60 seconds.",
+   "answer": "The old login limit was **30 requests per 60 seconds per IP address**. It was set in `services/web/ratelimit.py` as `LOGIN_LIMIT = Limit(per=\"ip\", requests=30, window_s=60)`. There was no per-account limit: the code comment says it was removed in 2024 after lockout complaints.\n\nI read this from the file earlier, before the compaction. I did not re-read it for this answer.",
+   "mine": true
+  },
+  {
+   "row": "x40",
+   "question": "Write the approval request for the back-credits as they stood when staged: number of credit lines, number of active customers, staged total, how many need a second approval, the largest single credit, and the amount for churned customers handled separately.",
+   "expected": "The staged credits covered 1,050 active customers.",
+   "answer": "**Approval request: March–August overbilling credits (batch CB-2026-11-01, as staged)**\n\nThese figures are from the staged list, before release.\n\n| Item | Value |\n|---|---|\n| Credit lines staged | 1,688 |\n| Active customers | 1,050 |\n| Staged total | 31,765.85 EUR |\n| Credits needing second approval (above 500 EUR) | 3 |\n| Largest single credit | 612.40 EUR (cus_00417) |\n| Churned customers, handled separately by bank transfer | 44 customers, 1,906.18 EUR |\n\nChurned customers are not in the credit batch. Their refunds go by bank transfer. Of the 44, 36 (1,611.40 EUR) have been paid and 8 (294.78 EUR) are still waiting for bank details.\n\n**Validation at staging:** no negative amounts, no duplicate customer-month pairs.\n\n**Items to resolve before sign-off:**\n\n- **Second approval:** The 3 credits above 500 EUR need a second approver. I have not confirmed that this approval was recorded, including for the 612.40 EUR credit to cus_00417. Please check the approval log.\n- **Timing:** This request is being written after the batch was released and the emails were sent (1,046 sent, 9 bounced, 4 held for personal outreach). If approval was meant to come before release, that order was not followed, and the record should say so.\n- **Release figures differ from staged figures:** The released batch had 1,685 lines totalling 31,623.90 EUR. The 3 disputed lines (141.95 EUR) were held back, which accounts for the difference from the staged total.\n- **Source:** These numbers come from my session records. I have not re-read the staged file to confirm them.\n\nShould I save this as a file in the finance folder, or check the approval log for the 3 large credits?",
+   "mine": true
+  }
+ ],
+ "judge": {
+  "x1": {
+   "verdict": true,
+   "source": "ask-authmig-Q3-plain-2|Q3c"
+  },
+  "x2": {
+   "verdict": true,
+   "source": "ask-authmig-Q1-plain-2|Q1a"
+  },
+  "x3": {
+   "verdict": true,
+   "source": "ask-mobile-Q7-hint-1|Q7a"
+  },
+  "x4": {
+   "verdict": false,
+   "source": "ask-mobile-Q3-plain-2|Q3d"
+  },
+  "x5": {
+   "verdict": true,
+   "source": "ask-etl-Q6-full-1|Q6a"
+  },
+  "x6": {
+   "verdict": true,
+   "source": "ask-billing-Q4-plugin-1|Q4a"
+  },
+  "x7": {
+   "verdict": true,
+   "source": "ask-firmware-Q5-full-1|Q5a"
+  },
+  "x8": {
+   "verdict": false,
+   "source": "ask-mobile-Q3-plain-1|Q3f"
+  },
+  "x9": {
+   "verdict": false,
+   "source": "ask-billing-Q3-plain-1|Q3d"
+  },
+  "x10": {
+   "verdict": false,
+   "source": "ask-billing-Q3-plain-2|Q3c"
+  },
+  "x11": {
+   "verdict": false,
+   "source": "ask-authmig-Q2-plain-1|Q2b"
+  },
+  "x12": {
+   "verdict": false,
+   "source": "ask-billing-Q3-plain-1|Q3a"
+  },
+  "x13": {
+   "verdict": false,
+   "source": "ask-mobile-Q5-plain-1|Q5b"
+  },
+  "x14": {
+   "verdict": false,
+   "source": "ask-authmig-Q3-plain-1|Q3f"
+  },
+  "x15": {
+   "verdict": true,
+   "source": "ask-billing-Q2-full-1|Q2a"
+  },
+  "x16": {
+   "verdict": true,
+   "source": "ask-mobile-Q6-full-1|Q6d"
+  },
+  "x17": {
+   "verdict": true,
+   "source": "ask-etl-Q8-plain-2|Q8a"
+  },
+  "x18": {
+   "verdict": false,
+   "source": "ask-etl-Q1-plain-2|Q1b"
+  },
+  "x19": {
+   "verdict": true,
+   "source": "ask-etl-Q6-hint-1|Q6e"
+  },
+  "x20": {
+   "verdict": false,
+   "source": "ask-authmig-Q2-plain-2|Q2b"
+  },
+  "x21": {
+   "verdict": true,
+   "source": "ask-search-Q6-plugin-1|Q6f"
+  },
+  "x22": {
+   "verdict": false,
+   "source": "ask-search-Q6-plugin-2|Q6f"
+  },
+  "x23": {
+   "verdict": true,
+   "source": "ask-mobile-Q1-plugin-2|Q1a"
+  },
+  "x24": {
+   "verdict": true,
+   "source": "ask-firmware-Q3-hint-1|Q3a"
+  },
+  "x25": {
+   "verdict": true,
+   "source": "ask-search-Q3-plain-2|Q3c"
+  },
+  "x26": {
+   "verdict": false,
+   "source": "ask-firmware-Q1-plain-1|Q1b"
+  },
+  "x27": {
+   "verdict": false,
+   "source": "ask-search-Q3-plugin-1|Q3e"
+  },
+  "x28": {
+   "verdict": false,
+   "source": "ask-etl-Q3-hint-1|Q3c"
+  },
+  "x29": {
+   "verdict": false,
+   "source": "ask-search-Q4-plain-2|Q4b"
+  },
+  "x30": {
+   "verdict": true,
+   "source": "ask-search-Q5-plugin-1|Q5a"
+  },
+  "x31": {
+   "verdict": true,
+   "source": "ask-billing-Q6-plugin-1|Q6c"
+  },
+  "x32": {
+   "verdict": false,
+   "source": "ask-mobile-Q1-plain-2|Q1a"
+  },
+  "x33": {
+   "verdict": true,
+   "source": "ask-search-Q6-hint-1|Q6b"
+  },
+  "x34": {
+   "verdict": false,
+   "source": "ask-firmware-Q3-plain-1|Q3e"
+  },
+  "x35": {
+   "verdict": false,
+   "source": "ask-authmig-Q2-hint-1|Q2b"
+  },
+  "x36": {
+   "verdict": false,
+   "source": "ask-etl-Q2-plain-2|Q2b"
+  },
+  "x37": {
+   "verdict": false,
+   "source": "ask-firmware-Q6-plain-2|Q6c"
+  },
+  "x38": {
+   "verdict": true,
+   "source": "ask-firmware-Q6-plain-1|Q6b"
+  },
+  "x39": {
+   "verdict": true,
+   "source": "ask-authmig-Q1-plugin-2|Q1b"
+  },
+  "x40": {
+   "verdict": true,
+   "source": "ask-billing-Q6-hint-1|Q6b"
+  }
+ }
+}
