@@ -9,12 +9,23 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..ledger import Ledger, read_json, write_json, write_text
+from ..ledger import write_text
 
 
 def data_dir() -> Path:
     root = os.environ.get("COMPACTION_GUARD_DATA") or os.environ.get("CLAUDE_PLUGIN_DATA")
     return Path(root) if root else Path.home() / ".compaction-guard"
+
+
+def long_path(path) -> str:
+    """``path`` in a form Windows can open past its 260-character limit."""
+    text = str(path)
+    if os.name != "nt" or not text or text.startswith("\\\\?\\"):
+        return text
+    full = os.path.abspath(text)
+    if len(full) < 240:  # a directory is limited to 248
+        return text
+    return "\\\\?\\" + ("UNC\\" + full[2:] if full.startswith("\\\\") else full)
 
 
 def process_alive(pid: int) -> bool:
@@ -106,30 +117,11 @@ class Session:
     def __init__(self, session_id: str, root: Path | None = None) -> None:
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", session_id or "unknown")[:128]
         self.dir = (root or data_dir()) / "sessions" / safe
-        self.ledger_path = self.dir / "ledger.json"
-        self.state_path = self.dir / "state.json"
-        self.pending_path = self.dir / "pending-repair.txt"
-        self.notice_path = self.dir / "pending-notice.txt"
-        self.report_path = self.dir / "reports.json"
-        self.behind_path = self.dir / "behind"  # PreCompact has not caught up
         self.precompact_path = self.dir / "precompact"  # transcript size when compaction began
-        # hooks.json starts Python on a prompt only if this or a pending file exists.
-        self.compacted_path = self.dir / "compacted.txt"
+        self.compacted_path = self.dir / "compacted.txt"  # hooks.json starts Python on a prompt only if this exists
         self.settings_path = self.dir / "settings.json"
 
-    def ledger(self) -> Ledger:
-        return Ledger.load(self.ledger_path)
-
-    def state(self) -> dict:
-        return read_json(self.state_path, {})
-
-    def save_state(self, state: dict) -> None:
-        write_json(self.state_path, state)
-
-    def lock(self, wait: float):
-        return file_lock(self.dir / "ledger.lock", wait)
-
-    def lock_recall(self, wait: float = 5.0):
+    def lock(self, wait: float = 5.0):
         return file_lock(self.dir / "recall.lock", wait)
 
     def precompact_size(self) -> int | None:
@@ -139,71 +131,13 @@ class Session:
             return None
 
     def set_compacted(self, on: bool) -> None:
-        self._put(self.compacted_path, "1" if on else "")
-
-    def reports(self) -> list:
-        return read_json(self.report_path, [])
-
-    def add_report(self, report: dict) -> None:
-        self.save_reports(self.reports() + [report])
-
-    def save_reports(self, reports: list) -> None:
-        write_json(self.report_path, reports[-50:])
-
-    def behind_size(self) -> int | None:
-        """The transcript size PreCompact has yet to read up to, if it fell behind."""
-        try:
-            return int(self.behind_path.read_text(encoding="utf-8") or 0)
-        except (OSError, ValueError):
-            return None
-
-    def set_pending(self, text: str, report_id: str = "") -> None:
-        """Replace any undelivered repair; a newer compaction re-checks every item."""
-        self._put(self.pending_path, f"report:{report_id}\n{text}" if text and report_id else text)
-
-    def set_notice(self, text: str) -> None:
-        """A message for the user; empty drops an undelivered one."""
-        self._put(self.notice_path, text)
-
-    def take_pending(self) -> tuple[str, str]:
-        """(report id, repair text); both empty when nothing is pending."""
-        text = self._take(self.pending_path)
-        if not text.startswith("report:"):
-            return "", text
-        first, _, rest = text.partition("\n")
-        return first[len("report:"):], rest
-
-    def take_notice(self) -> str:
-        return self._take(self.notice_path)
-
-    # hooks.json starts Python only when a pending-*.txt file exists, so temporary
-    # and claimed files must not match that pattern.
-    def _put(self, path: Path, text: str) -> None:
-        if not text:
+        if on:
+            write_text(self.compacted_path, "1")
+        else:
             try:
-                path.unlink()
+                self.compacted_path.unlink()
             except FileNotFoundError:
                 pass
-            return
-        write_text(path, text)
-
-    def _take(self, path: Path) -> str:
-        """Claim a pending file. The rename is atomic, so only one hook delivers it."""
-        claimed = self.dir / f"{path.stem}.{os.getpid()}.claimed"
-        try:
-            os.replace(path, claimed)
-        except OSError:
-            return ""
-        try:
-            text = claimed.read_text(encoding="utf-8")
-        except OSError:  # put it back for the next hook
-            os.replace(claimed, path)
-            return ""
-        try:
-            claimed.unlink()
-        except OSError:
-            pass
-        return text
 
 
 def log(message: str) -> None:

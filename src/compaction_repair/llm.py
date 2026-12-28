@@ -3,7 +3,7 @@
 Two backends share one method, ``complete``:
 
 * ``AnthropicLLM`` uses the Anthropic SDK (needs ``pip install anthropic``).
-* ``ClaudeCLI`` shells out to ``claude -p``, so the Claude Code plugin works with
+* ``ClaudeCLI`` shells out to ``claude -p``, so the library works with
   the sign-in the user already has and needs no Python packages.
 """
 

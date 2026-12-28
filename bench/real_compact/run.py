@@ -349,6 +349,8 @@ def main() -> None:
     if args.report:
         print(report(args.report))
         return
+    if not hasattr(PluginData, "reports"):
+        sys.exit("This tested the plugin's ledger, which was removed after 0.2.0. To run it, check out 675ab55.")
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     budget = Budget(out / "calls.txt", args.max_calls)

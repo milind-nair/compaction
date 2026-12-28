@@ -1,5 +1,5 @@
 ---
-description: Show what compaction-guard is tracking in this session and what the last compaction lost. Use when the user asks about compaction-guard, its ledger, or what compaction dropped.
+description: Show where compaction-guard keeps the archive of this session and how often it added excerpts. Use when the user asks about compaction-guard or its archive.
 ---
 
 Run this command and show the user its output as it is. If `python3` is not available, use `python` or `py -3`.

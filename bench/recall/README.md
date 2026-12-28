@@ -32,6 +32,9 @@ uncompacted.
   100,000 tokens, and no way to run commands. With a shell, an agent could sometimes get a value again
   by rerunning a command.
 
+Both tests ran the code released as 0.2.0, with its ledger off, which was the default. The ledger was removed after that.
+On the 12 sessions, the hooks of 0.3.0 give exactly the same output and archive as those of 0.2.0.
+
 `results/` has every answer and verdict with local paths removed. `python bench/recall/run.py --report
 bench/recall/results/second` rebuilds the tables.
 

@@ -57,7 +57,7 @@ We also redid 15 plugin answers in the second test, because the repository was b
 
 ## What we tried first
 
-Earlier versions of the plugin asked a small model to keep a list of decisions and constraints, checked each summary against the list, and put back what was missing. With Claude Code's real `/compact` this made no measurable difference, at 93% of facts right against 92%, because the summary already keeps that kind of information. It is now off by default in the plugin.
+Earlier versions of the plugin asked a small model to keep a list of decisions and constraints, checked each summary against the list, and put back what was missing. With Claude Code's real `/compact` this made no measurable difference, at 93% of facts right against 92%, because the summary already keeps that kind of information. We removed it from the plugin after version 0.2.0.
 
 The Python library still works that way, because it is meant for agent loops that write much shorter summaries. Its results are in [`bench/README.md`](../bench/README.md), and the `/compact` test is in [`bench/real_compact`](../bench/real_compact).
 

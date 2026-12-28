@@ -8,7 +8,7 @@
     {
       "name": "compaction-guard",
       "source": "./",
-      "description": "Verify what survived compaction and repair what did not"
+      "description": "Makes details that compaction dropped available again, with no model calls"
     }
   ]
 }

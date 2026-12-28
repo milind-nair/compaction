@@ -70,10 +70,6 @@ environment variables):
 | `recall` | `on` | The archive and the excerpts |
 | `recall_chars` | `6000` | Cap on the excerpts added to a prompt |
 
-An older feature, `ledger`, is off by default because it
-[made no measurable difference](https://github.com/milind-nair/compaction/tree/main/bench/real_compact) with Claude Code's own `/compact`.
-The [wiki](https://github.com/milind-nair/compaction/wiki/Install-and-configure) covers its options.
-
 ### Limits
 
 - The tests used scripted sessions and one small model, Claude Haiku 5.5. Expect the gain to vary.
