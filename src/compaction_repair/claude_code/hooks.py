@@ -1,5 +1,10 @@
 """Hook handlers.
 
+Recall (on by default) makes what a compaction dropped available again from the
+transcript: SessionStart says where it is, UserPromptSubmit quotes the passages
+that bear on the prompt. The ledger (off by default; it costs model calls) is
+the verify-and-repair below.
+
 Claude Code runs them in this order around a compaction:
 PreCompact, SessionStart(source=compact), PostCompact. The summary only exists
 at PostCompact, which cannot add context, so the repair found there is delivered
@@ -17,17 +22,20 @@ import traceback
 import uuid
 
 from ..extractor import CHUNK_CHARS, MAX_BAD_REPLIES, Extractor
+from ..ledger import read_json, write_json, write_text
 from ..llm import INTERNAL_ENV, LLM, BadReply, LLMError, Usage, default_llm
 from ..repairer import build_repair, join_repair, keep_instructions, split_repair
 from ..verifier import HybridVerifier, PresenceVerifier
 from . import status as status_module
 from .memory import loaded_memory
+from .recall import Archive
 from .state import Session, log
-from .transcript import chunks, contains, preserved_text, read_new
+from .transcript import chunks, contains, long_path, preserved_text, read_new
 
 MAX_BACKLOG_CHARS = 200_000  # oldest text is skipped when the plugin joins a long session
 MAX_FAILURES = MAX_BAD_REPLIES  # also failed calls in a row before the user is told
 STALE_PENDING = 7 * 86400  # seconds before another session's undelivered file is dropped
+MAX_CONTEXT_CHARS = 9800  # Claude Code sets a longer hook output aside in a file
 
 
 def option(name: str, default: str) -> str:
@@ -46,6 +54,33 @@ def number(name: str, default: int) -> int:
         return default
 
 
+def enabled(name: str, default: bool) -> bool:
+    value = option(name, "").strip().lower()
+    if value in ("on", "true", "1", "yes"):
+        return True
+    if value in ("off", "false", "0", "no"):
+        return False
+    return default
+
+
+def recall_on() -> bool:
+    return enabled("RECALL", True)
+
+
+def ledger_on() -> bool:
+    return enabled("LEDGER", False)
+
+
+def note_settings(session: Session) -> None:
+    """For status, which does not get the plugin's options."""
+    settings = {"recall": recall_on(), "ledger": ledger_on()}
+    try:
+        if read_json(session.settings_path, {}) != settings:
+            write_json(session.settings_path, settings)
+    except (OSError, ValueError):
+        log(traceback.format_exc())
+
+
 def make_llm(deadline: float) -> LLM:
     llm = default_llm(option("MODEL", "") or None)
     llm.deadline = deadline
@@ -62,7 +97,7 @@ def project_dir(data: dict) -> str:
 
 def file_size(path: str) -> int | None:
     try:
-        return os.path.getsize(path)
+        return os.path.getsize(long_path(path))
     except OSError:
         return None
 
@@ -119,7 +154,7 @@ def catch_up(session: Session, state: dict, transcript_path: str, deadline: floa
     Only a BadReply can make us give up on text: other errors may pass.
     """
     last_message = (last_message or "").strip()
-    missing = not transcript_path or not os.path.exists(transcript_path)
+    missing = not transcript_path or not os.path.exists(long_path(transcript_path))
     skipped, why_skipped = 0, ""
     if missing:  # no cursor to move; the reply Claude Code handed us is all there is
         batches = [(f"assistant: {last_message}", None)] if last_message else []
@@ -242,6 +277,9 @@ def caught_up(session: Session, state: dict, data: dict) -> None:
 
 def on_stop(data: dict, deadline: float) -> None:
     session = Session(data.get("session_id", ""))
+    note_settings(session)
+    if not ledger_on():
+        return
     with session.lock(wait=90) as held:
         if not held:
             return
@@ -263,6 +301,10 @@ def on_pre_compact(data: dict, deadline: float) -> str:
     # Marked first, so a hook that is killed or locked out still leaves the mark.
     size = file_size(data.get("transcript_path") or "") or 0
     session.dir.mkdir(parents=True, exist_ok=True)
+    note_settings(session)
+    write_text(session.precompact_path, str(size))
+    if not ledger_on():
+        return ""
     session.behind_path.write_text(str(size), encoding="utf-8")
     with session.lock(wait=max(0.0, deadline - time.monotonic() - 20)) as held:
         if held:
@@ -283,6 +325,10 @@ def on_pre_compact(data: dict, deadline: float) -> str:
 
 def on_post_compact(data: dict, deadline: float) -> None:
     session = Session(data.get("session_id", ""))
+    note_settings(session)
+    session.set_compacted(recall_on())
+    if not ledger_on():
+        return
     behind = session.behind_size()  # read before the ledger, which may be catching up
     items = session.ledger().active()
     summary = data.get("compact_summary") or ""
@@ -391,13 +437,79 @@ def drop_stale_pending(session: Session) -> None:
             pass
 
 
+def recall_budget(used: int) -> int:
+    return min(number("RECALL_CHARS", 6000), MAX_CONTEXT_CHARS - used)
+
+
+def excerpts(archive: Archive, query: str, used: int, recent: bool = False) -> str:
+    found = archive.search(query, recall_budget(used), recent)
+    if found:
+        archive.count_injection()
+    return found
+
+
+def recall_note(folder: str) -> str:
+    return (
+        f"This session was compacted. The full text of everything before the compaction is in {folder}: "
+        "index.txt lists one file per tool result, conversation.txt holds what was said, and Grep over that "
+        "folder finds exact strings. Details such as exact values, errors and test results are not all in the "
+        "summary: look them up there rather than guessing or saying they are unavailable, and say so if the "
+        "archive does not have them. It records the past, so re-check current state when that matters."
+    )
+
+
+def on_session_start(data: dict, deadline: float) -> str:
+    source = data.get("source")
+    if source not in ("compact", "resume"):
+        return ""
+    session = Session(data.get("session_id", ""))
+    note_settings(session)
+    if not recall_on():
+        session.set_compacted(False)
+        return ""
+    archive = Archive(data.get("transcript_path") or "", session)
+    # During a compaction the new boundary may not be in the file yet.
+    pending = (session.precompact_size() or 0) if source == "compact" else None
+    if not archive.refresh(pending, rebuild=True):
+        return ""
+    session.set_compacted(True)
+    text = recall_note(archive.dir)
+    if source == "compact":  # an automatic compaction comes after the prompt it interrupts
+        try:
+            found = excerpts(archive, archive.recent_activity(), len(text) + 2, recent=True)
+            text = f"{text}\n\n{found}" if found else text
+        except Exception:
+            log(traceback.format_exc())
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}})
+
+
+def prompt_excerpts(session: Session, data: dict) -> str:
+    if data.get("hook_event_name") != "UserPromptSubmit" or not session.compacted_path.exists():
+        return ""
+    if not recall_on():
+        return ""
+    archive = Archive(data.get("transcript_path") or "", session)
+    if not archive.refresh():
+        return ""
+    try:  # leave room for a repair going out with it
+        used = session.pending_path.stat().st_size + 2
+    except OSError:
+        used = 0
+    return excerpts(archive, data.get("prompt") or "", used)
+
+
 def deliver(data: dict, deadline: float) -> str:
-    """Hand the pending repair to the model and any notice to the user, once.
+    """Add excerpts for the prompt; hand over any pending repair and notice, once.
 
     Once claimed, nothing here may fail to print them.
     """
     session = Session(data.get("session_id", ""))
     drop_stale_pending(session)
+    try:  # before anything is claimed: this can take a while
+        found = prompt_excerpts(session, data)
+    except Exception:
+        log(traceback.format_exc())
+        found = ""
     report_id, text = session.take_pending()
     notice = session.take_notice()
     event = data.get("hook_event_name")
@@ -410,8 +522,9 @@ def deliver(data: dict, deadline: float) -> str:
     output: dict = {}
     if notice:
         output["systemMessage"] = notice
-    if text:
-        output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": text}
+    context = "\n\n".join(filter(None, (text, found)))
+    if context:
+        output["hookSpecificOutput"] = {"hookEventName": event, "additionalContext": context}
     if claimed:
         try:
             mark_delivered(session, report_id, event if text else "kept messages", kept)
@@ -425,6 +538,7 @@ HANDLERS = {
     "Stop": (on_stop, 100),
     "PreCompact": (on_pre_compact, 85),
     "PostCompact": (on_post_compact, 80),
+    "SessionStart": (on_session_start, 45),
     "UserPromptSubmit": (deliver, 8),
     "PostToolBatch": (deliver, 8),
 }

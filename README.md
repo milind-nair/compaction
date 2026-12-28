@@ -1,83 +1,54 @@
-# compaction-guard
+# compaction-repair
 
-Make an agent's critical context survive compaction, by **verifying what survived and
-repairing what did not**.
+[![PyPI](https://img.shields.io/pypi/v/compaction-repair)](https://pypi.org/project/compaction-repair/)
+[![Tests](https://github.com/milind-nair/compaction/actions/workflows/test.yml/badge.svg)](https://github.com/milind-nair/compaction/actions/workflows/test.yml)
 
-Long agent sessions lose decisions, constraints and unfinished tasks when the context is
-compacted, and the loss is silent. Saving a checkpoint and restoring it afterwards does not
-tell you whether it worked. This keeps a ledger of load-bearing items, checks every
-compaction against it, and puts back only what is missing.
+After Claude Code compacts a long session, details that only appeared in tool output are gone:
+the p95 from the second load test, the exit code, the old config value. The full transcript is
+still on disk, but the agent often does not look and answers that it does not know.
 
-In [our benchmark](#benchmark) this kept more than a plain summary, and beat re-injecting the
-whole ledger when the ledger was too big to re-inject. When everything fits, re-injecting all of
-it works just as well, and clearing old tool output without summarizing worked better still.
+The Claude Code plugin here makes those details available again. It keeps a readable copy of
+everything from before the compaction and adds the excerpts that match each new prompt. It makes
+no model calls.
 
-That benchmark compresses far harder than Claude Code does. With Claude Code's
-[real `/compact`](https://github.com/milind-nair/compaction/tree/main/bench/real_compact), the plugin **did not measurably improve the agent's answers**:
-93% of the required facts were right with it and 92% without.
-
-```
-turns ──▶ extractor ──▶ ledger ──▶ verifier ──▶ repairer ──▶ back into context
-          (small model)            ▲
-                        compacted context
-```
-
-It has a framework-agnostic core and two adapters: a **Claude Code plugin** built on hooks,
-and a **Python library** for your own agent loop.
-
-## Claude Code plugin
-
-Needs Python 3.9 or newer on your `PATH` and no Python packages. Model calls go through
-your signed-in `claude` CLI (found on `PATH`, as the CLI running your session, or in
-`~/.local/bin`), or the Anthropic API if `ANTHROPIC_API_KEY` is set and the `anthropic`
-package is installed.
-
-```
-/plugin marketplace add milind-nair/compaction
-/plugin install compaction-guard@compaction
-```
-
-To try a local checkout instead: `claude --plugin-dir /path/to/compaction`.
-
-`/compaction-guard:status` shows the ledger and what the last compaction lost.
-
-| Hook | What happens |
+| After two automatic compactions | Details and work right |
 | --- | --- |
-| `Stop` (async) | A small model updates the ledger from the new part of the transcript |
-| `PreCompact` | The ledger catches up. With `steer: on`, the summarizer also gets a keep-list |
-| `PostCompact` | Each item is checked against the summary; missing ones become a pending repair |
-| `UserPromptSubmit`, `PostToolBatch` | The pending repair is injected, once |
+| Session never compacted | 99% (112/113) |
+| **With the plugin** | **98%** (222/226) |
+| Plain Claude Code | 67% (151/226) |
+| Plain, told in the system prompt to search the transcript | 72% (81/113) |
 
-The repair is not injected by `SessionStart`, because Claude Code (observed on 2.1.358)
-runs `SessionStart` for a compaction *before* `PostCompact`, when the summary does not exist
-yet. So after an automatic compaction in the middle of a turn, the repair arrives with the
-next tool result, not with the very first response.
+That is **+31 points** over plain, 95% interval +21 to +42, on six scripted sessions that were not
+used to build it. An earlier test on six other sessions showed a smaller gain (+11 points), below the
+bar set for it. [Both tests, their rules and their limits](https://github.com/milind-nair/compaction/tree/main/bench/recall) are in the repo.
+Facts that you or the agent say outright survive compaction well without any plugin.
 
-Items that `CLAUDE.md` or the messages Claude Code keeps word for word still state are not
-repaired. If the plugin cannot reach a model, it keeps the unread turns, tries again after
-the next one, and tells you once. An idle hook does not start Python.
+The repo also has a **Python library** for your own agent loop. It checks what survived a compaction
+against a ledger of important items and puts back what is missing.
 
-Options (`/plugin configure compaction-guard@compaction`, or `COMPACTION_GUARD_<NAME>`
-environment variables):
+## Install
 
-| Option | Default | Meaning |
+There are two ways to use it, and they have different names:
+
+| For | Name | Install |
 | --- | --- | --- |
-| `verifier` | `judge` | `judge` asks a small model; `presence` is word matching with no model call |
-| `every_n` | `1` | Update the ledger every N turns. Compaction always catches up first |
-| `max_repair_chars` | `4000` | Cap on injected text |
-| `steer` | `off` | `on` gives the summarizer a list of items to keep. It showed no clear benefit in the benchmark |
-| `model` | `claude-haiku-5-5` | Model for extraction and judging |
+| Your own agent loop | `compaction-repair`, a [Python library](#python-library) | `pip install "compaction-repair[api]"` |
+| Claude Code | `compaction-guard`, a [plugin](#claude-code-plugin) | `/plugin marketplace add milind-nair/compaction`, then `/plugin install compaction-guard@compaction` |
+
+The plugin does not need the Python package. The `compaction-guard` package on PyPI is a
+different project by another author.
 
 ## Python library
 
-The core runs on Python 3.9 or newer. The `api` extra, the Anthropic SDK, needs 3.10 or newer.
+The core runs on Python 3.9 or newer and needs no other packages. The `api` extra adds the
+Anthropic SDK and needs Python 3.10 or newer.
 
 ```bash
 pip install "compaction-repair[api]"
 ```
 
-The library is called `compaction-repair` on PyPI. The `compaction-guard` package there is a
-different project by another author.
+Model calls use the Anthropic API if `ANTHROPIC_API_KEY` is set and the SDK is installed, and
+your signed-in `claude` CLI otherwise. `messages` is a list in the Anthropic Messages format.
 
 ```python
 from compaction_repair import CompactionGuard, Summarize
@@ -97,6 +68,59 @@ Compaction strategies are pluggable: `Truncate`, `MaskObservations`, `Summarize`
 `StructuredState`, or any callable `(messages, llm, instructions="") -> messages`.
 A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction/blob/main/examples/agent_loop.py).
 
+## Claude Code plugin
+
+Needs Python 3.9 or newer on your `PATH` and no Python packages.
+
+```
+/plugin marketplace add milind-nair/compaction
+/plugin install compaction-guard@compaction
+```
+
+To try a local checkout instead: `claude --plugin-dir /path/to/compaction`.
+
+`/compaction-guard:status` shows where the archive is and how often excerpts were added.
+
+| Hook | What happens |
+| --- | --- |
+| `SessionStart` (after a compaction, or on resume) | The earlier session is written out as text files, one per tool result, and Claude is told where they are. After an automatic compaction, excerpts for the interrupted request are added too |
+| `UserPromptSubmit` | In a session that was compacted, up to 6,000 characters of matching excerpts are added to the prompt |
+
+- The archive is in a `recall` folder next to the session's own transcript. It is a second copy of what
+  is already there, including any secrets that tools printed, and the plugin does not delete it.
+- Matching is by words, with whole identifiers counting most. It does not know synonyms, but Claude
+  can also search the archive itself.
+- A session that has not been compacted gets nothing added.
+
+Options (`/plugin configure compaction-guard@compaction`, or `COMPACTION_GUARD_<NAME>`
+environment variables):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `recall` | `on` | The archive and the excerpts |
+| `recall_chars` | `6000` | Cap on the excerpts added to a prompt |
+| `ledger` | `off` | Verify-and-repair, described below |
+
+### Verify-and-repair (off by default)
+
+With `ledger: on`, a small model keeps a ledger of decisions, constraints and open tasks after each
+turn, checks each compaction summary against it, and puts back what is missing. It costs about one
+model call per turn. With Claude Code's [real `/compact`](https://github.com/milind-nair/compaction/tree/main/bench/real_compact) it **did not
+measurably improve the agent's answers** (93% of required facts right with it, 92% without), so it is
+off unless you turn it on.
+
+Its model calls go through your signed-in `claude` CLI, or the Anthropic API if `ANTHROPIC_API_KEY` is
+set and the `anthropic` package is installed. If it cannot reach a model, it keeps the unread turns,
+tries again after the next one, and tells you once.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `verifier` | `judge` | `judge` asks a small model; `presence` is word matching with no model call |
+| `every_n` | `1` | Update the ledger every N turns. Compaction always catches up first |
+| `max_repair_chars` | `4000` | Cap on injected text |
+| `steer` | `off` | `on` gives the summarizer a list of items to keep. It showed no clear benefit in the benchmark |
+| `model` | `claude-haiku-5-5` | Model for extraction and judging |
+
 ## Three levels of check
 
 | Level | Question | Where |
@@ -105,12 +129,14 @@ A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/
 | 2. Probe | Can a model answer a question about it from that context alone? | `ProbeVerifier`, `guard.probe()` |
 | 3. Behavior | Do the agent's next actions respect it? | `BehaviorChecker` (prototype) |
 
-The plugin uses level 1 (word matching, then a small model for doubtful items). Levels 2 and 3
+The plugin's ledger uses level 1 (word matching, then a small model for doubtful items). Levels 2 and 3
 are for your own loop. In the benchmark, level 3 caught some failures that level 1's word
 matching missed, but only 31% of all failures against 89%, so use it in addition to level 1 and
 not in its place.
 
-## Benchmark
+## Benchmark of verify-and-repair
+
+This is about the library and the plugin's `ledger` option, not about recall.
 
 `bench/` compares eleven ways to handle compaction on scripted long tasks. It asks whether
 verify-and-repair beats re-injecting the whole ledger unchecked, and whether level 3 catches
@@ -158,7 +184,7 @@ python bench/run.py --backend cli --limit 1
 ## Limits
 
 - Claude Code hooks can put text into context but cannot make the agent act on it.
-- The check is only as good as the ledger. A small model can miss or distort items.
+- With the ledger, the check is only as good as the ledger. A small model can miss or distort items.
 - Claude Code's own summaries are thorough. In short sessions they often lose nothing, and the
   plugin then has little to do. It can also repeat an item that the summary already covers.
 - An injected repair stays in the conversation. If a value in it changes later, the old value is

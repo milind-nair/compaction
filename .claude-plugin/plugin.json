@@ -1,10 +1,30 @@
 {
   "name": "compaction-guard",
-  "version": "0.1.0",
-  "description": "Keeps a ledger of what matters, checks each compaction against it, and puts back what was lost.",
+  "version": "0.2.0",
+  "description": "Makes details that compaction dropped available again: a searchable archive of the earlier session, with matching excerpts added to each prompt.",
   "repository": "https://github.com/milind-nair/compaction",
   "license": "MIT",
   "userConfig": {
+    "recall": {
+      "type": "boolean",
+      "title": "Recall",
+      "default": true,
+      "description": "After a compaction, keep the earlier session searchable and add matching excerpts to prompts (no model calls)"
+    },
+    "recall_chars": {
+      "type": "number",
+      "title": "Recall budget (characters)",
+      "default": 6000,
+      "min": 500,
+      "max": 9500,
+      "description": "Upper bound on the excerpts added to a prompt"
+    },
+    "ledger": {
+      "type": "boolean",
+      "title": "Ledger (verify and repair)",
+      "default": false,
+      "description": "Record what matters each turn, check each compaction and repair it (costs about one model call per turn)"
+    },
     "verifier": {
       "type": "string",
       "title": "Verifier",
