@@ -1,90 +1,66 @@
-# Does checking a compaction beat blindly restoring everything?
+# Getting back what Claude Code's compaction drops
 
-*Draft. Results from one benchmark run on 25 December 2026.*
+When a Claude Code session outgrows its context window, Claude Code replaces the conversation with a summary and carries on. We wanted to know what that costs, and whether a plugin could win it back.
 
-Long agent sessions eventually run out of context, so the agent summarizes its own history and carries on. Constraints, decisions and unfinished tasks can disappear in that step, and nothing reports the loss.
+## What goes missing
 
-The common remedy is to save a checkpoint and paste it back afterwards. That spends context on items the summary already kept, and it gives no signal about what was lost.
+The summary is good at keeping what was said. When a fact had been stated outright in the conversation, plain Claude Code almost always still had it after two compactions.
 
-compaction-guard tests a different approach. A small model keeps a ledger of the items the work depends on. After each compaction, every item is checked against the new context, and only the missing ones are put back.
+The losses are in tool output. A session is mostly test logs, query results, config files and command output, and the summary keeps only a small part of it. When you later ask for the p95 from the second load test, the number is no longer in context.
 
-## What we measured
+It still exists, because Claude Code saves the full transcript on disk. In half of our questions, though, the agent answered without looking anything up. Adding a line to the system prompt that told it to search the transcript helped only a little.
 
-Six scripted tasks were compacted three times each, under eleven ways of handling compaction, with three repeats. That gave 198 runs and 4,579 model calls. After every compaction the agent was asked to act, and its action was graded against rubrics written in advance.
+## What the plugin does
 
-The rules for declaring a winner were also fixed in advance. Every arm that writes a summary had the same word limit, set at 12% of the dialogue.
+After a compaction, compaction-guard writes the earlier session out as plain text files, one per tool result, and tells Claude where they are. Each time you send a prompt, it searches those files for matching passages and adds up to 6,000 characters of them.
 
-| Method | Facts left at the end | Final requirements met | Words in context |
-| --- | --- | --- | --- |
-| No compaction | 100% | 97% | 402 |
-| Clear old tool output, no summary | 100% | 96% | 402 |
-| Summary | 51% | 74% | 94 |
-| Summary, then restore the whole ledger | 66% | 85% | 451 |
-| Summary, then verify and repair | 73% | 91% | 329 |
+The search matches words, and whole identifiers count the most. It makes no model calls. A session that has not been compacted gets nothing added.
 
-## Verification ties or wins narrowly
+## How we tested it
 
-The primary comparison gave both sides a summary steered by a list of items to keep. Verification and blind restoring performed about the same on the graded actions (a difference of -1 point, with a 95% interval from -4 to +2). Verification injected 44% less text. Our rules call this a cheaper tie.
+We used six scripted engineering sessions, written by an agent that had not seen the plugin. Each one was long enough for the real Claude Code to compact it twice by itself. After the second compaction we asked for details that had only appeared in tool output, and for pieces of work that needed several of them.
 
-The secondary comparison removed the keep-list from both sides. Verification won by 3 points, with an interval from +1 to +4.
+The rule for success was fixed before any session ran. The plugin had to be at least 15 points better than plain Claude Code, with the lower end of the 95% interval above 5 points, and it could not be more than 5 points worse on stated facts or on things that had never come up.
 
-The size of the ledger explains most of the pattern. On the four short tasks the whole ledger fit within the injection budget, and both methods met at least 98% of the final requirements. On the two long tasks it did not fit. Blind restoring had to drop items without knowing which ones mattered, and it met 70% of the requirements against 83% for verification.
+A random draw picked which outputs to ask about, and a judge model graded the answers without knowing which setup produced them.
 
-## Checking behavior complements checking text
+## Results
 
-Level 1 looks for each item in the compacted text. Level 3 looks at what the agent did next and flags actions that break an item.
+| After two automatic compactions | Details and work right |
+| --- | --- |
+| Session never compacted | 99% (112/113) |
+| **With the plugin** | **98%** (222/226) |
+| Plain Claude Code | 67% (151/226) |
+| Plain, told in the system prompt to search the transcript | 72% (81/113) |
 
-Level 3 found 7 distinct failures that level 1 had missed, across three tasks, which meets the bar we set for adding value. It caught only 31% of all failures, while level 1 caught 89%. Level 3 raised fewer false alarms, with 65% of its flags correct against 37%.
+The plugin was 31 points better than plain Claude Code, with an interval from 21 to 42. It came within about a point of a session that had never been compacted. Every setup got all the stated facts right, and none of them made up an answer about something that had never come up.
 
-Level 1 in this comparison was plain word matching. The plugin backs it with a small model, and that combination was not scored as a detector.
+The cost per answer was the same with and without the plugin, at about $0.45 in API prices. The plugin added about 2,900 characters to each prompt on average.
 
-## What did not work
+## An earlier test showed a smaller gain
 
-**The keep-list had no clear benefit.** Telling the summarizer what to keep sounds obviously useful. In an early pilot it did harm, because the summarizer treated the list as an outline and dropped everything else. New wording removed the harm without producing a clear gain. It is now off by default.
+This was the second test. The first used six other sessions and gave 93% against 81%, a gain of 11 points with an interval from 7 to 15. That missed our 15-point bar.
 
-**Clearing old tool output beat every form of summarizing.** It lost nothing in our tasks, because everything important had been said in the conversation. When that frees enough room, it is the better first step.
+Its grading relied on fixed text patterns, which failed correct answers in every setup, and the author of the sessions had chosen which values to ask about. We fixed both problems, left the plugin's code alone and ran new sessions under the same rule. Grading the first test again with the judge gives a gain of 14 points, which is still under the bar. In that regrade the judge also failed 2 of 28 stated facts with the plugin and 1 of 28 without it.
 
-**The ledger is expensive.** Verification used about 32 model calls and 530,000 input tokens per task, against 3 calls and 65,000 tokens for a plain summary. Most of that cost is keeping the ledger current.
+The size of the gain therefore depends on the session. Both tests favor the plugin clearly, and we would not promise 31 points to everyone.
 
-## With Claude Code's real /compact, the answers did not improve
-
-The benchmark above uses our own summarizer with a tight word limit. Claude Code writes far longer summaries, about 30,000 characters in this test, so we ran a separate comparison on the real thing.
-
-Six new projects were written by agents that had not seen the plugin. Two projects shared each session, which ran for 80 scripted turns and was compacted twice with the real `/compact`. After each compaction, the agent was asked for a piece of work that needed 16 to 18 earlier facts. Three sessions with three repeats gave 108 graded answers.
-
-| | Required facts right in the answers | Current facts stated in the context |
-| --- | --- | --- |
-| No compaction | 94% | |
-| Plain `/compact` | 92% | 81% |
-| `/compact` with the plugin | 93% | 87% |
-
-The plugin came out 1.1 points ahead on the answers, with an interval from -0.6 to +3.3. By the rule we fixed in advance, that shows no difference. Plain `/compact` was already within 2 points of having no compaction at all, so there was very little left to win.
-
-The plugin did leave more facts in the context, by 6 points with an interval from 3 to 10. We had not planned to test that difference, and it did not carry over into clearly better answers. The price was about 93 extra small-model calls per session.
-
-A pilot run also exposed a bug. With a long ledger the check ran out of time and left up to 206 of 286 items to plain word matching. The check now runs its batches at the same time, and in the full run at most 9 of 335 items went unchecked.
-
-## Two smaller checks in real sessions
-
-In a short session, Claude Code's summary lost nothing.
-
-We then pasted notes from two projects into one session, 103 ledger items in total, and ran an ordinary `/compact focus on` one of them. The check flagged 9 items from the other project, including a data type change and a note that contract tests run against recorded fixtures. The plugin restored all 9 with 921 characters, and the agent used them in its next answer. This is one session, so it shows that the mechanism works and says nothing about how often it is needed.
-
-In another session the plugin restored three items that the summary already covered, because the ledger had recorded an exact date where the summary said "Monday".
+We also redid 15 plugin answers in the second test, because the repository was briefly switched to another branch while they ran and they had used an old version of the plugin. With the original answers left in, the gain is 27 points and still meets the rule.
 
 ## Limits
 
-- Six synthetic tasks make for wide intervals and weak generalization.
-- The compression was much heavier than in normal use.
-- The extractor prompt was tuned on the same tasks, so its 100% recall here is optimistic.
-- One small model, Claude Haiku 5.5, played every role, including the judge. Claude checked 60 of the judge's verdicts blind and agreed with 59, and agreed with 40 of 44 in the `/compact` test. No person has reviewed them yet.
-- The `/compact` test covers six projects in three sessions. It cannot rule out a small benefit, or a larger one in much longer sessions.
-- The checkpoint method was our own emulation of the pattern. No third-party plugin was tested.
+- The sessions were scripted and their tool output was generated.
+- Claude Haiku 5.5 played every role, including the judge. Claude checked a sample of the verdicts blind and agreed with 39 of 40 in the second test and 38 of 44 in the first. No person has checked them.
+- The context window was set to 100,000 tokens so that compaction happened sooner.
+- The agent could read and search files but could not run commands. With a shell, it could sometimes get a value back by running the command again.
+- The search does not know synonyms, so a question that shares no words with the output may find nothing.
 
-## What to take from this
+## What we tried first
 
-If you use Claude Code with ordinary sessions, its own `/compact` is probably enough. We found no measurable gain in the answers from adding the plugin.
+Earlier versions of the plugin asked a small model to keep a list of decisions and constraints, checked each summary against the list, and put back what was missing. With Claude Code's real `/compact` this made no measurable difference, at 93% of facts right against 92%, because the summary already keeps that kind of information. It is now off by default in the plugin.
 
-For your own agent loop with short summaries, the choice depends on size. If the full list of critical items fits in your context budget, restoring all of it works well. Verification becomes worthwhile when the list outgrows the budget, because it spends the space on what is missing. It also produces a record of what each compaction lost, which blind restoring cannot provide.
+The Python library still works that way, because it is meant for agent loops that write much shorter summaries. Its results are in [`bench/README.md`](../bench/README.md), and the `/compact` test is in [`bench/real_compact`](../bench/real_compact).
 
-The raw data, the grading and the decision rules are in [`bench/results/published`](../bench/results/published) and [`bench/README.md`](../bench/README.md). The `/compact` test is in [`bench/real_compact`](../bench/real_compact).
+## Data
+
+Every answer and verdict from both recall tests, the method and the rules are in [`bench/recall`](../bench/recall).
