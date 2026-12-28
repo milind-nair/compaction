@@ -134,6 +134,10 @@ credentials and cost nothing. The Claude Code tests are skipped when `claude` is
 installed. These tests cover the wiring only, and the benchmarks measure how well a model extracts
 and judges.
 
+To release, update the version in `pyproject.toml`, `src/compaction_repair/__init__.py` and
+`.claude-plugin/plugin.json`, merge that to `main`, and push a tag such as `v0.3.0` on it. The
+[`publish`](https://github.com/milind-nair/compaction/blob/main/.github/workflows/publish.yml) workflow tests that commit and publishes it to PyPI.
+
 ## License
 
 [MIT](https://github.com/milind-nair/compaction/blob/main/LICENSE)

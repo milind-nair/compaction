@@ -2,6 +2,7 @@ name: test
 
 on:
   pull_request:
+  workflow_call: # publish.yml runs these tests before a release
   push:
     branches: [main, "release/**"]
 
