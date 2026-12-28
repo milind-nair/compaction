@@ -30,8 +30,8 @@ answer, summary, repair and verdict, with local paths removed. `python bench/rea
 from facts the judge had failed, using the passages closest to each fact. It agreed on 40, and the
 judge was the stricter one in the other 4 (`results/review.json`). No person has checked them.
 
-**Limits.** Six scripted projects in three sessions, one small model in every role, and model-written
-tool output. The test cannot rule out a small benefit, or a larger one in much longer sessions.
+**Limits.** The test used six scripted projects in three sessions, with one small model in every role
+and model-written tool output. It cannot rule out a small benefit, or a larger one in much longer sessions.
 
 ## Method
 
@@ -52,7 +52,7 @@ tool output. The test cannot rule out a small benefit, or a larger one in much l
   the full transcript that Claude Code points it to.
 - `full` answers the same questions with no compaction, as the reference.
 - `claude-haiku-5-5` does everything: it acts, summarizes, extracts and judges.
-- Three repeats. The first 40 turns are extracted once per session and shared by its repeats.
+- Each session has three repeats, which share one extraction of the first 40 turns.
 
 ## The pilot, and what it changed
 

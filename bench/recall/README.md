@@ -3,7 +3,7 @@
 Does the agent still know a value that only ever appeared in tool output, once Claude Code has
 compacted the session by itself?
 
-## Result: yes with the plugin, often no without it
+## Result: the agent gets more details right with the plugin
 
 | Details and work right | First test (6 sessions, patterns) | Second test (6 new sessions, blind judge) |
 | --- | --- | --- |
@@ -28,11 +28,11 @@ uncompacted.
   of 44 in the first test and 39 of 40 in the second. The judge was the stricter one every time. No person has checked them. Both checks are in
   `audit.json`, under `results/first` and `results/second-as-run`.
   The patterns give the second test nearly the same difference.
-- **Limits.** Scripted sessions with generated tool output, one small model in every role, a window of
-  100,000 tokens, and no way to run commands. With a shell, an agent could sometimes get a value again
+- **Limits.** The sessions were scripted, their tool output was generated, and one small model played
+  every role. The window was 100,000 tokens, and the agent could not run commands. With a shell, an agent could sometimes get a value again
   by rerunning a command.
 
-Both tests ran the code released as 0.2.0, with its ledger off, which was the default. The ledger was removed after that.
+Both tests ran the code released as 0.2.0, with its ledger off, which was the default. The ledger was removed in 0.3.0.
 On the 12 sessions, the hooks of 0.3.0 give exactly the same output and archive as those of 0.2.0.
 
 `results/` has every answer and verdict with local paths removed. `python bench/recall/run.py --report
@@ -54,7 +54,8 @@ bench/recall/results/second` rebuilds the tables.
   folder is empty.
 - Details, work and stated facts are graded by fixed patterns. One Haiku call per session grades the
   questions about things that never came up, without being told the arm.
-- `claude-haiku-5-5` acts and summarizes. Two repeats of `plain` and `plugin`, one of the others.
+- `claude-haiku-5-5` acts and summarizes. `plain` and `plugin` ran twice,
+  and the other arms ran once.
 
 ## Rule, fixed before the first of the six sessions ran
 

@@ -1,4 +1,4 @@
-"""Verify what survived compaction, and repair what did not."""
+"""Checks what survived context compaction and puts back what was lost."""
 
 from .behavior import BehaviorChecker
 from .extractor import Extractor
