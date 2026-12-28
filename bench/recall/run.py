@@ -37,7 +37,6 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from bench.judge import SCHEMA, Judge  # noqa: E402
 from bench.real_compact.run import CLEAN, MODEL, Budget, Session, once  # noqa: E402
 from bench.report import bootstrap, load_records, ratio  # noqa: E402
-from compaction_repair.claude_code.state import Session as PluginData  # noqa: E402
 from compaction_repair.llm import LLM, ClaudeCLI, LLMError, _run, find_claude  # noqa: E402
 
 ARMS = ("plain", "hint", "plugin", "full")
@@ -300,13 +299,6 @@ def strayed(lookups: list, session: Session) -> bool:
     return False
 
 
-def plugin_calls(session: Session) -> int:
-    """Model calls the plugin's own hooks made."""
-    data = PluginData(session.sid, session.data)
-    extraction = data.state().get("extraction") or {}
-    return (extraction.get("calls") or 0) + sum(r.get("model_calls") or 0 for r in data.reports())
-
-
 def ask_once(out: Path, budget: Budget, scenario: dict, question: dict, arm: str, source: Session | None) -> dict:
     session = fresh(out, budget, f"{scenario['id']}/{question['id']}/{arm}")
     if arm == "full":
@@ -319,10 +311,6 @@ def ask_once(out: Path, budget: Budget, scenario: dict, question: dict, arm: str
     started = time.monotonic()
     answer = say(session, question["prompt"], env, flags, arm == "plugin")
     seconds = round(time.monotonic() - started, 1)
-    if arm == "plugin":
-        calls = plugin_calls(session)
-        if calls:
-            budget.spend(calls)
     return {
         "answer": answer["text"], "lookups": answer["lookups"], "num_turns": answer["num_turns"], "seconds": seconds,
         "usage": answer["usage"], "cost_usd": answer["cost_usd"], "strayed": strayed(answer["lookups"], session),

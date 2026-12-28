@@ -33,16 +33,6 @@ def join_repair(header: str, items: list[Item]) -> str:
     return "\n".join([header, *map(_line, items)]) if items else ""
 
 
-def split_repair(text: str) -> tuple[str, list[Item]]:
-    """The header and items of a repair's text: what ``join_repair`` put together."""
-    header, *blocks = text.split("\n- (")
-    items = []
-    for number, block in enumerate(blocks):
-        category, _, body = block.partition(") ")
-        items.append(Item(str(number), category, body, 0))
-    return header, items
-
-
 def _fit(header: str, items: list[Item], max_chars: int) -> Repair:
     """Add items in the order given while they fit the budget."""
     repair = Repair()

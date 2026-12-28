@@ -9,7 +9,7 @@
 - **Q2: level 3 adds value.** It caught 7 distinct failures that level 1 missed, in 3 tasks, with
   precision 65%. It is no replacement: it caught 31% of all failures and level 1 caught 89%. Most
   failures came from `truncation`, where nearly everything is lost. Level 1 here is word matching
-  alone, not the model-backed check that the plugin uses.
+  alone, not the model-backed check that the library uses by default.
 
 After seeing these results we turned the keep-list off by default. `verify_repair` was the default
 when the rules were written; `verify_only` is the default now.

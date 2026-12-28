@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "compaction-repair"
-version = "0.2.0"
+version = "0.3.0"
 description = "Verify what survived context compaction, and repair what did not."
 readme = "README.md"
 license = "MIT"

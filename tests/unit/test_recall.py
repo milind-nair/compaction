@@ -1,14 +1,16 @@
+import io
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from compaction_repair.claude_code import hooks, recall
 from compaction_repair.claude_code.recall import Archive, stem
-from compaction_repair.claude_code.state import Session
-from compaction_repair.claude_code.status import render
-from compaction_repair.claude_code.transcript import long_path, read_new
+from compaction_repair.claude_code.state import Session, file_lock, long_path
+from compaction_repair.claude_code.status import main as status_main, render
 
 
 @pytest.fixture(autouse=True)
@@ -17,11 +19,6 @@ def env(monkeypatch, tmp_path):
         if name.startswith(("COMPACTION_GUARD_", "CLAUDE_PLUGIN_")) or name == "CLAUDE_PROJECT_DIR":
             monkeypatch.delenv(name)
     monkeypatch.setenv("COMPACTION_GUARD_DATA", str(tmp_path / "data"))
-
-    def no_model(model=None):
-        raise AssertionError("no model call may be made")
-
-    monkeypatch.setattr(hooks, "default_llm", no_model)
 
 
 class Transcript:
@@ -256,7 +253,6 @@ def test_long_paths(tmp_path):
     t = Transcript(folder / ("f" * 60 + ".jsonl"))
     assert len(str(t.path)) > 260
     session_like(t)
-    assert read_new(str(t.path), 0)
     t.compact()
     found = archive(t)
     assert found.dir.startswith(str(folder)) and "retry_limit: 7" in found.search("billing retry limit", 3000)
@@ -280,14 +276,12 @@ def test_hooks_after_a_manual_compaction(transcript):
     started = run(transcript, "SessionStart", source="compact")
     folder = str(transcript.path.with_suffix("") / "recall")
     assert folder in started and "index.txt" in started and "Grep" in started
-    assert run(transcript, "PostCompact", compact_summary="Work was done.") == ""
     transcript.compact()
     result = run(transcript, "UserPromptSubmit", prompt="What is the retry limit for billing?")
     assert "retry_limit: 7" in result and "cat config/billing.yaml" in result
     assert run(transcript, "UserPromptSubmit", prompt="continue") == ""
-    assert run(transcript, "PostToolBatch") == ""
     status = render(Session("s1"))
-    assert "Recall: on. Ledger (verify and repair): off." in status
+    assert "Recall: on." in status
     assert f"Archive: {folder} (6 tool output(s))" in status and "injected 2 time(s)" in status  # SessionStart and the prompt
 
 
@@ -314,26 +308,68 @@ def test_recall_options(transcript, monkeypatch):
     assert 0 < len(result) <= 700
 
 
-def test_ledger_off_makes_no_model_call(transcript):
-    ledger = Session("s1").ledger()
-    ledger.add("fact", "The API port is 8443.")
-    ledger.save(Session("s1").ledger_path)
-    for event in ("Stop", "PreCompact", "PostCompact"):  # the fixture fails any model call
-        assert run(transcript, event, compact_summary="Nothing.", last_assistant_message="Done.") == ""
-    assert not Session("s1").reports() and not Session("s1").pending_path.exists()
-    assert not (Session("s1").dir.parents[1] / "errors.log").exists()
+def test_a_prompt_builds_the_archive_that_session_start_could_not(transcript, monkeypatch):
+    run(transcript, "PreCompact")
+    with monkeypatch.context() as patch:
+        patch.setattr(Archive, "refresh", lambda *args, **kwargs: False)
+        assert run(transcript, "SessionStart", source="compact") == ""
+    transcript.compact()
+    assert "retry_limit: 7" in run(transcript, "UserPromptSubmit", prompt="billing retry limit")
 
 
-def test_a_repair_and_excerpts_go_out_together_within_the_limit(transcript, monkeypatch):
+def test_the_excerpts_never_exceed_what_a_hook_may_print(transcript, monkeypatch):
+    transcript.compact()
+    monkeypatch.setenv("COMPACTION_GUARD_RECALL_CHARS", "90000")
+    note = run(transcript, "SessionStart", source="compact")
+    result = run(transcript, "UserPromptSubmit", prompt="billing retry limit, load test p95 and the certificate")
+    assert 0 < len(note) <= hooks.MAX_CONTEXT_CHARS and 0 < len(result) <= hooks.MAX_CONTEXT_CHARS
+
+
+def test_subagents_and_unknown_events_are_ignored(transcript):
     transcript.compact()
     run(transcript, "SessionStart", source="resume")
-    Session("s1").set_pending("R" * 9400)
-    monkeypatch.setenv("COMPACTION_GUARD_RECALL_CHARS", "9000")
-    result = run(transcript, "UserPromptSubmit", prompt="billing retry limit and the certificate expiry")
-    assert result.startswith("R" * 9400) and len(result) <= hooks.MAX_CONTEXT_CHARS
+    assert run(transcript, "UserPromptSubmit", prompt="billing retry limit", agent_id="sub-1") == ""
+    assert run(transcript, "SessionEnd") == ""
 
 
-def test_an_error_in_recall_is_logged_and_prints_nothing(transcript, monkeypatch):
+def test_status_command(transcript, capsysbinary):
+    root = Session("s1").dir.parents[1]
+    status_main(["--data-dir", str(root)])
+    assert b"No compaction seen yet" in capsysbinary.readouterr().out
+    transcript.compact()
+    run(transcript, "SessionStart", source="resume")
+    (root / "errors.log").write_text("2026-01-01 something broke\n", encoding="utf-8")
+    status_main(["--data-dir", str(root), "--session", "${CLAUDE_SESSION_ID}"])
+    shown = capsysbinary.readouterr().out.decode("utf-8")
+    assert "Archive:" in shown and "something broke" in shown
+
+
+def test_lock_excludes_and_recovers_from_a_stale_holder(tmp_path):
+    path = tmp_path / "x.lock"
+    with file_lock(path, wait=0) as first:
+        with file_lock(path, wait=0.2) as second:
+            assert first and not second
+    path.touch()
+    os.utime(path, (1, 1))
+    with file_lock(path, wait=0) as held:
+        assert held
+
+
+def test_lock_is_released_only_by_its_owner_and_taken_from_the_dead(tmp_path):
+    path = tmp_path / "x.lock"
+    with file_lock(path, wait=0):
+        path.write_text(f"{os.getpid()} someone-else")
+    assert path.exists()
+    with file_lock(path, wait=0) as held:
+        assert not held  # its process is alive
+    done = subprocess.Popen([sys.executable, "-c", "pass"])
+    done.wait()
+    path.write_text(f"{done.pid} dead")
+    with file_lock(path, wait=0) as held:
+        assert held
+
+
+def test_an_error_in_recall_is_logged_and_prints_nothing(transcript, monkeypatch, capsysbinary):
     transcript.compact()
     run(transcript, "SessionStart", source="resume")
 
@@ -341,7 +377,11 @@ def test_an_error_in_recall_is_logged_and_prints_nothing(transcript, monkeypatch
         raise RuntimeError("search broke")
 
     monkeypatch.setattr(recall, "search", broken)
-    assert run(transcript, "UserPromptSubmit", prompt="billing retry limit") == ""
+    data = {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(transcript.path),
+            "prompt": "billing retry limit"}
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(data).encode())))
+    hooks.main([])
+    assert capsysbinary.readouterr().out == b""
     assert "search broke" in (Session("s1").dir.parents[1] / "errors.log").read_text(encoding="utf-8")
 
 

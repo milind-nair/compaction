@@ -3,6 +3,9 @@
 The main benchmark uses our own summarizer with a tight word limit. This test uses the real
 `claude` CLI, its real `/compact`, and the plugin's real hooks.
 
+This tested the plugin's ledger, an earlier feature that was removed after version 0.2.0. The runner
+needs that version: check out `675ab55` to use it. `--report` works on any version.
+
 ## Result: no difference shown
 
 | | Required facts right in the answers | Current facts stated in the context |

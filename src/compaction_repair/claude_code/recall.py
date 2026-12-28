@@ -17,8 +17,7 @@ from itertools import accumulate
 from pathlib import Path
 
 from ..ledger import read_json, write_json, write_text
-from .state import Session, log
-from .transcript import long_path
+from .state import Session, log, long_path
 
 SUMMARY_PREFIX = "This session is being continued from a previous conversation"
 MAX_OUTPUT_CHARS = 400_000  # per tool result; the middle of a longer one is left out
@@ -313,7 +312,7 @@ class Archive:
         """
         if not self.transcript or not os.path.exists(long_path(self.transcript)):
             return False
-        with self.session.lock_recall() as held:
+        with self.session.lock() as held:
             meta = self.meta()
             if not rebuild and self._current(meta):
                 return True

@@ -18,8 +18,8 @@ from compaction_repair.claude_code.state import Session
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-IDLE_EVENTS = ["UserPromptSubmit", "PostToolBatch"]  # start no Python with nothing pending
-TEXT = "repair \u00ac\u00e9 text"
+TEXT = "What is the retry limit for caf\u00e9 \u00ac billing?"
+ANSWER = "retry_limit: 7 caf\u00e9"
 
 
 def find_shell(name):
@@ -67,11 +67,28 @@ def environment(root, data, **extra):
     return env
 
 
-def run_hook(shell, command_of, root, env, event=None):
+@pytest.fixture
+def transcript(tmp_path):
+    """A compacted session whose answer to TEXT is only in a tool result."""
+    call = {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "cat billing.yaml"}}
+    result = {"type": "tool_result", "tool_use_id": "c1", "content": ANSWER}
+    entries = [
+        {"type": "user", "message": {"role": "user", "content": "Look at the config."}},
+        {"type": "assistant", "message": {"role": "assistant", "content": [call]}},
+        {"type": "user", "message": {"role": "user", "content": [result]}},
+        {"type": "system", "subtype": "compact_boundary", "compactMetadata": {}},
+    ]
+    path = tmp_path / "it's a transcript.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    return path
+
+
+def run_hook(shell, command_of, root, env, transcript=""):
     command = CONFIG[command_of][0]["hooks"][0]["command"]
     command = command.replace("${CLAUDE_PLUGIN_ROOT}", root.as_posix())
     flags = ["-NoProfile", "-Command"] if shell in ("pwsh", "powershell") else ["-c"]
-    payload = {"hook_event_name": event or command_of, "session_id": "s1", "transcript_path": "", "prompt": TEXT}
+    payload = {"hook_event_name": command_of, "session_id": "s1", "transcript_path": str(transcript),
+               "source": "resume", "prompt": TEXT}
     done = subprocess.run(
         [find_shell(shell), *flags, command],
         input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
@@ -102,60 +119,30 @@ def test_events_match_the_handlers():
     assert set(CONFIG) == set(hooks.HANDLERS)
 
 
-@pytest.mark.parametrize("command_of", [*IDLE_EVENTS, "Stop"])
+@pytest.mark.parametrize("command_of", ["UserPromptSubmit", "SessionStart"])
 @pytest.mark.parametrize("shell", ALL_SHELLS)
-def test_hook_command_runs_exactly_once(shell, command_of, plugin):
-    """Every shell Claude Code may use must deliver one repair and exit 0."""
+def test_hook_command_runs_exactly_once(shell, command_of, plugin, transcript):
+    """Every shell Claude Code may use must print one JSON object and exit 0."""
     root, data = plugin
-    Session("s1", data).set_pending(TEXT)
-    # The Stop command has no shortcut; give it an event that prints something.
-    event = "UserPromptSubmit" if command_of == "Stop" else command_of
-    output = run_hook(shell, command_of, root, environment(root, data), event)
-    assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == TEXT
+    Session("s1", data).set_compacted(True)
+    output = run_hook(shell, command_of, root, environment(root, data), transcript)
+    context = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+    assert (ANSWER if command_of == "UserPromptSubmit" else "index.txt") in context
     assert not (data / "errors.log").exists()
 
 
-@pytest.mark.parametrize("command_of", IDLE_EVENTS)
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_nothing_pending_starts_no_python(shell, command_of, plugin, tmp_path):
+def test_a_session_that_was_not_compacted_starts_no_python(shell, plugin, tmp_path):
     root, data = plugin
     fakes, marker = fake_pythons(tmp_path)
     env = environment(root, data, **fakes)
-    assert run_hook(shell, command_of, root, env) == ""  # no data directory yet
+    assert run_hook(shell, "UserPromptSubmit", root, env) == ""  # no data directory yet
     session = Session("s1", data)
     session.dir.mkdir(parents=True)
-    for name in ("ledger.json", "pending-repair.tmp", "pending-repair.1.claimed"):
+    for name in ("settings.json", "precompact", "compacted.tmp"):
         (session.dir / name).write_text("{}")
-    assert run_hook(shell, command_of, root, env) == ""
+    assert run_hook(shell, "UserPromptSubmit", root, env) == ""
     assert started(marker) == []
-
-
-@pytest.mark.parametrize(
-    "pending, command_of",
-    [(name, event) for name in ("pending-repair.txt", "pending-notice.txt") for event in IDLE_EVENTS]
-    + [("compacted.txt", "UserPromptSubmit")],
-)
-@pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_something_pending_starts_python(shell, command_of, pending, plugin, tmp_path):
-    root, data = plugin
-    fakes, marker = fake_pythons(tmp_path)
-    session = Session("another session", data)
-    session.dir.mkdir(parents=True)
-    (session.dir / pending).write_text("x")
-    run_hook(shell, command_of, root, environment(root, data, **fakes))
-    assert started(marker) == ["python3"]
-
-
-@pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_a_compacted_session_starts_python_on_prompts_only(shell, plugin, tmp_path):
-    root, data = plugin
-    fakes, marker = fake_pythons(tmp_path)
-    Session("s1", data).set_compacted(True)
-    env = environment(root, data, CLAUDE_CODE_SESSION_ID="s1", **fakes)
-    run_hook(shell, "PostToolBatch", root, env)
-    assert started(marker) == []
-    run_hook(shell, "UserPromptSubmit", root, env)
-    assert started(marker) == ["python3"]
 
 
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
@@ -163,7 +150,7 @@ def test_which_data_directory_the_shortcut_reads(shell, plugin, tmp_path):
     root, data = plugin
     fakes, marker = fake_pythons(tmp_path)
     # COMPACTION_GUARD_DATA wins over CLAUDE_PLUGIN_DATA, as in state.data_dir().
-    Session("s1", data).set_pending("x")
+    Session("s1", data).set_compacted(True)
     empty = str(tmp_path / "empty")
     run_hook(shell, "UserPromptSubmit", root, environment(root, data, COMPACTION_GUARD_DATA=empty, **fakes))
     assert started(marker) == []
@@ -179,7 +166,7 @@ def test_which_data_directory_the_shortcut_reads(shell, plugin, tmp_path):
 def test_a_plain_session_id_narrows_the_shortcut_to_that_session(shell, plugin, tmp_path):
     root, data = plugin
     fakes, marker = fake_pythons(tmp_path)
-    Session("other", data).set_pending("x")
+    Session("other", data).set_compacted(True)
 
     def starts(session_id):
         marker.unlink(missing_ok=True)
@@ -199,7 +186,7 @@ def test_interpreter_probes_print_nothing_to_stderr(shell, plugin, tmp_path):
     root, data = plugin
     stub = 'echo "Python was not found" >&2; exit 49'
     fakes, _ = fake_pythons(tmp_path, python3=stub, python=stub, py=stub)
-    command = CONFIG["Stop"][0]["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", root.as_posix())
+    command = CONFIG["PreCompact"][0]["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", root.as_posix())
     done = subprocess.run(
         [find_shell(shell), "-c", command], input=b"{}", capture_output=True,
         env=environment(root, data, **fakes), timeout=60,
@@ -207,7 +194,7 @@ def test_interpreter_probes_print_nothing_to_stderr(shell, plugin, tmp_path):
     assert done.returncode == 0 and done.stderr == b""
 
 
-@pytest.mark.parametrize("command_of", ["Stop", "PreCompact", "PostCompact", "SessionStart"])
+@pytest.mark.parametrize("command_of", ["PreCompact", "SessionStart"])
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
 def test_other_events_always_start_python(shell, command_of, plugin, tmp_path):
     root, data = plugin
@@ -224,14 +211,14 @@ def test_other_events_always_start_python(shell, command_of, plugin, tmp_path):
     ],
 )
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_an_unusable_interpreter_is_passed_over_with_stdin_intact(shell, bodies, order, plugin, tmp_path):
+def test_an_unusable_interpreter_is_passed_over_with_stdin_intact(shell, bodies, order, plugin, transcript, tmp_path):
     """49 is what the Microsoft Store stub for python3 exits with."""
     root, data = plugin
     fakes, marker = fake_pythons(tmp_path, **bodies)
-    Session("s1", data).set_pending(TEXT)
+    Session("s1", data).set_compacted(True)
     env = environment(root, data, REAL=Path(sys.executable).as_posix(), **fakes)
-    output = run_hook(shell, "PostToolBatch", root, env)
-    assert json.loads(output)["hookSpecificOutput"]["additionalContext"] == TEXT
+    output = run_hook(shell, "UserPromptSubmit", root, env, transcript)
+    assert ANSWER in json.loads(output)["hookSpecificOutput"]["additionalContext"]
     assert started(marker) == order
 
 

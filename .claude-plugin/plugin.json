@@ -1,6 +1,6 @@
 {
   "name": "compaction-guard",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Makes details that compaction dropped available again: a searchable archive of the earlier session, with matching excerpts added to each prompt.",
   "repository": "https://github.com/milind-nair/compaction",
   "license": "MIT",
@@ -18,45 +18,6 @@
       "min": 500,
       "max": 9500,
       "description": "Upper bound on the excerpts added to a prompt"
-    },
-    "ledger": {
-      "type": "boolean",
-      "title": "Ledger (verify and repair)",
-      "default": false,
-      "description": "Record what matters each turn, check each compaction and repair it (costs about one model call per turn)"
-    },
-    "verifier": {
-      "type": "string",
-      "title": "Verifier",
-      "default": "judge",
-      "description": "judge (lexical check, then a small model for doubtful items) or presence (no model call)"
-    },
-    "every_n": {
-      "type": "number",
-      "title": "Extract every N turns",
-      "default": 1,
-      "min": 1,
-      "description": "How often the ledger is updated. Compaction always catches up first."
-    },
-    "max_repair_chars": {
-      "type": "number",
-      "title": "Repair budget (characters)",
-      "default": 4000,
-      "min": 200,
-      "max": 9500,
-      "description": "Upper bound on the text injected after a compaction"
-    },
-    "model": {
-      "type": "string",
-      "title": "Model",
-      "default": "claude-haiku-5-5",
-      "description": "Small model used for extraction and judging"
-    },
-    "steer": {
-      "type": "string",
-      "title": "Steer the summary",
-      "default": "off",
-      "description": "on gives the summarizer a list of items to keep before compaction. It showed no clear benefit in the benchmark."
     }
   },
   "author": {
