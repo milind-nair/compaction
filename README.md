@@ -8,8 +8,8 @@ the p95 from the second load test, the exit code, the old config value. The full
 still on disk, but the agent often does not look and answers that it does not know.
 
 The Claude Code plugin here makes those details available again. It keeps a readable copy of
-everything from before the compaction and adds the excerpts that match each new prompt. It makes
-no model calls.
+everything from before the compaction and adds the excerpts that match each new prompt, without
+making any model calls.
 
 | After two automatic compactions | Details and work right |
 | --- | --- |
@@ -18,8 +18,8 @@ no model calls.
 | Plain Claude Code | 67% (151/226) |
 | Plain, told in the system prompt to search the transcript | 72% (81/113) |
 
-That is **+31 points** over plain, 95% interval +21 to +42, on six scripted sessions that were not
-used to build it. An earlier test on six other sessions showed a smaller gain (+11 points), below the
+The plugin gains **31 points** over plain Claude Code, with a 95% interval of 21 to 42, on six
+scripted sessions that were not used to build it. An earlier test on six other sessions showed a smaller gain (+11 points), below the
 bar set for it. [Both tests, their rules and their limits](https://github.com/milind-nair/compaction/tree/main/bench/recall) are in the repo.
 Facts that you or the agent say outright survive compaction well without any plugin.
 
@@ -40,14 +40,14 @@ different project by another author.
 
 ## Claude Code plugin
 
-Needs Python 3.9 or newer on your `PATH` and no Python packages.
+The plugin needs Python 3.9 or newer on your `PATH` and no Python packages.
 
 ```
 /plugin marketplace add milind-nair/compaction
 /plugin install compaction-guard@compaction
 ```
 
-To try a local checkout instead: `claude --plugin-dir /path/to/compaction`.
+To try a local checkout instead, run `claude --plugin-dir /path/to/compaction`.
 
 `/compaction-guard:status` shows where the archive is and how often excerpts were added.
 
@@ -58,7 +58,7 @@ To try a local checkout instead: `claude --plugin-dir /path/to/compaction`.
 
 - The archive is in a `recall` folder next to the session's own transcript. It is a second copy of what
   is already there, including any secrets that tools printed, and the plugin does not delete it.
-- Matching is by words, with whole identifiers counting most. It does not know synonyms, but Claude
+- Matching is by words, with whole identifiers counting most. Synonyms are not recognized, but Claude
   can also search the archive itself.
 - A session that has not been compacted gets nothing added.
 
@@ -72,7 +72,7 @@ environment variables):
 
 ### Limits
 
-- The tests used scripted sessions and one small model, Claude Haiku 5.5. Expect the gain to vary.
+- The tests used scripted sessions and one small model, Claude Haiku 5.5, so expect the gain to vary.
 - Claude Code hooks can put text into context but cannot make the agent use it.
 - Excerpts stay in the conversation. They are marked as a record of the past, but an old value can
   still sit next to a newer one.
@@ -117,8 +117,8 @@ agent's next actions respect it (`BehaviorChecker`, a prototype).
 
 It is meant for loops that write short summaries. On six scripted tasks compacted very hard, a
 summary that was verified and repaired met 91% of the final requirements, against 74% for the summary
-alone and 85% when the whole ledger was put back unchecked. It used about 32 model calls per task, against 3. The
-[method, results and limits](https://github.com/milind-nair/compaction/blob/main/bench/README.md) are in the repo. If clearing old tool
+alone and 85% when the whole ledger was put back unchecked. It used about 32 model calls per task,
+and the summary alone used 3. The [method, results and limits](https://github.com/milind-nair/compaction/blob/main/bench/README.md) are in the repo. If clearing old tool
 output (`MaskObservations`) frees enough room, do that first, because it lost nothing in those tasks.
 
 ## Development
@@ -131,7 +131,12 @@ python -m pytest
 The end-to-end tests run the real `anthropic` SDK and the real `claude` CLI against a local
 mock of the Messages API ([`tests/e2e/mock_api.py`](https://github.com/milind-nair/compaction/blob/main/tests/e2e/mock_api.py)), so they need no
 credentials and cost nothing. The Claude Code tests are skipped when `claude` is not
-installed. They test the wiring, not the quality of a model's extraction or judging.
+installed. These tests cover the wiring only, and the benchmarks measure how well a model extracts
+and judges.
+
+To release, update the version in `pyproject.toml`, `src/compaction_repair/__init__.py` and
+`.claude-plugin/plugin.json`, merge that to `main`, and push a tag such as `v0.3.0` on it. The
+[`publish`](https://github.com/milind-nair/compaction/blob/main/.github/workflows/publish.yml) workflow tests that commit and publishes it to PyPI.
 
 ## License
 

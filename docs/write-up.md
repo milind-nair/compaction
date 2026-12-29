@@ -6,7 +6,7 @@ When a Claude Code session outgrows its context window, Claude Code replaces the
 
 The summary is good at keeping what was said. When a fact had been stated outright in the conversation, plain Claude Code almost always still had it after two compactions.
 
-The losses are in tool output. A session is mostly test logs, query results, config files and command output, and the summary keeps only a small part of it. When you later ask for the p95 from the second load test, the number is no longer in context.
+Most of the losses are in tool output. Test logs, query results, config files and command output make up the bulk of a session, and the summary keeps only a small part of them. When you later ask for the p95 from the second load test, the number is no longer in context.
 
 It still exists, because Claude Code saves the full transcript on disk. In half of our questions, though, the agent answered without looking anything up. Adding a line to the system prompt that told it to search the transcript helped only a little.
 
@@ -14,7 +14,7 @@ It still exists, because Claude Code saves the full transcript on disk. In half 
 
 After a compaction, compaction-guard writes the earlier session out as plain text files, one per tool result, and tells Claude where they are. Each time you send a prompt, it searches those files for matching passages and adds up to 6,000 characters of them.
 
-The search matches words, and whole identifiers count the most. It makes no model calls. A session that has not been compacted gets nothing added.
+The search matches words, gives whole identifiers the most weight and makes no model calls. A session that has not been compacted gets nothing added.
 
 ## How we tested it
 
@@ -39,11 +39,11 @@ The cost per answer was the same with and without the plugin, at about $0.45 in 
 
 ## An earlier test showed a smaller gain
 
-This was the second test. The first used six other sessions and gave 93% against 81%, a gain of 11 points with an interval from 7 to 15. That missed our 15-point bar.
+The results above are from the second test. The first used six other sessions and gave 93% against 81%, a gain of 11 points with an interval from 7 to 15, which missed our 15-point bar.
 
 Its grading relied on fixed text patterns, which failed correct answers in every setup, and the author of the sessions had chosen which values to ask about. We fixed both problems, left the plugin's code alone and ran new sessions under the same rule. Grading the first test again with the judge gives a gain of 14 points, which is still under the bar. In that regrade the judge also failed 2 of 28 stated facts with the plugin and 1 of 28 without it.
 
-The size of the gain therefore depends on the session. Both tests favor the plugin clearly, and we would not promise 31 points to everyone.
+Both tests clearly favor the plugin, but the size of the gain depends on the session, so we would not promise 31 points to everyone.
 
 We also redid 15 plugin answers in the second test, because the repository was briefly switched to another branch while they ran and they had used an old version of the plugin. With the original answers left in, the gain is 27 points and still meets the rule.
 

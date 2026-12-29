@@ -7,14 +7,14 @@
   text (-1 point, 95% interval -4 to +2).
 - **Q1, secondary: verification wins.** `verify_only` beats `reinject_all` by 3 points (+1 to +4).
 - **Q2: level 3 adds value.** It caught 7 distinct failures that level 1 missed, in 3 tasks, with
-  precision 65%. It is no replacement: it caught 31% of all failures and level 1 caught 89%. Most
-  failures came from `truncation`, where nearly everything is lost. Level 1 here is word matching
-  alone, not the model-backed check that the library uses by default.
+  precision 65%. It works as an addition to level 1, because it caught 31% of all failures and level 1
+  caught 89%. Most failures came from `truncation`, where nearly everything is lost. Level 1 here is word matching
+  alone, while the library uses a model-backed check by default.
 
 After seeing these results we turned the keep-list off by default. `verify_repair` was the default
 when the rules were written; `verify_only` is the default now.
 
-It asks two questions:
+The benchmark asks two questions:
 
 - **Q1.** Does verify-and-repair beat blindly re-injecting the whole ledger?
 - **Q2.** Does the level 3 behavior check catch real post-compaction failures that the
@@ -47,7 +47,7 @@ short, so without a limit a "summary" can hold nearly all of it and nothing is c
 pilot, about 5,200 characters for 6,000 of dialogue. The limit was chosen by how much the plain
 `summarization` arm loses, before any ledger arm was run with a limit. In one repeat of all six
 tasks that arm still held 76% (107/140) of the facts after the last compaction at 25%, and 44%
-(62/140) at 12%. This makes the benchmark a test of heavy compaction, not of a typical summary.
+(62/140) at 12%. This makes the benchmark a test of heavy compaction, which loses more than a typical summary.
 Models can overshoot the limit, so `summary.md` also gives the words left in context.
 
 The pilots also led to changes in the extractor prompt and the keep-list wording. They used the
@@ -71,7 +71,7 @@ to each ledger arm's overhead.
 - **Injected characters, calls and tokens.**
 - **Detectors** (compacted arms without repair, facts with rubrics): level 1 presence and
   level 2 probe on the context, level 3 behavior on the action, scored by precision and
-  recall against genuine failures. They see fact texts, never rubrics. A secondary table
+  recall against genuine failures. They see the fact texts and never the rubrics. A secondary table
   scores them against context loss, which is close to what level 1 measures by
   construction.
 - **Extractor:** recall of the hand facts, and precision, the share of final ledger items
@@ -143,10 +143,10 @@ harness, judge or loader code has changed. Each record holds the git commit, whe
 tree was dirty and, for `cli`, the CLI version.
 
 If extraction had to give up on any part of a transcript, the ledger is recorded as
-failed rather than scored as if complete.
+failed, so it is never scored as if it were complete.
 
 A run writes `raw.jsonl` (contexts, actions, ledgers and every verdict), `summary.md`,
-`review.csv` and `review_key.json`. A failed step is recorded, not guessed; `--resume`
+`review.csv` and `review_key.json`. A failed step is recorded as failed. `--resume`
 redoes only what is missing or failed, and refuses if the settings or a task changed.
 Results are ignored by git, except what you put in `bench/results/published/`.
 
@@ -156,23 +156,22 @@ the arm names are kept in `review_key.json`.
 Fill in `human_verdict` with yes or no without opening the key, then run `--agreement`
 for agreement and Cohen's kappa. A filled-in file is never overwritten.
 
-In the published run the `human_verdict` column was filled in by Claude (Opus), blind to the key,
-**not by a person**. It agreed with the judge on 59 of 60 verdicts (kappa 0.95). In `raw.jsonl.gz`
+In the published run the `human_verdict` column was filled in by Claude (Opus), blind to the key.
+**No person has checked the verdicts.** Claude agreed with the judge on 59 of 60 verdicts (kappa 0.95). In `raw.jsonl.gz`
 the account name in leaked temporary paths was replaced with `user`; nothing else was changed.
 
 ## Limits
 
 - `none` and `observation_masking` keep the whole dialogue, about 400 words, which would fit in any
-  context window. The benchmark measures what heavy compaction loses, not when to compact.
+  context window. The benchmark measures what heavy compaction loses and leaves open when to compact.
 - With `--backend cli`, the CLI tells the model today's date. Some answers in every arm argue that
   dates in the task have passed.
-
 - The agent's turns are scripted. Actions taken at a compaction point are graded but not
   fed back, so one mistake cannot compound.
 - The tasks are synthetic and few, and the tool output is filler, labelled as a stand-in in every
   arm so that agents do not argue with it.
 - One judge model, from the same model family as the agents, grades everything.
-- `checkpoint_restore` is our emulation of the pattern, not a third-party plugin.
+- `checkpoint_restore` is our own emulation of the pattern, and no third-party plugin was tested.
 
 ## Adding a task
 
