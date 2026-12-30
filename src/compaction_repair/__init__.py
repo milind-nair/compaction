@@ -9,7 +9,7 @@ from .repairer import Repair, build_repair, keep_instructions
 from .strategies import MaskObservations, StructuredState, Summarize, Truncate
 from .verifier import CheckResult, HybridVerifier, PresenceVerifier, ProbeVerifier
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "CATEGORIES", "Item", "Ledger", "LLM", "AnthropicLLM", "ClaudeCLI", "LLMError", "Usage",

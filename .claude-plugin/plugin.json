@@ -1,8 +1,8 @@
 {
-  "name": "compaction-guard",
-  "version": "0.3.0",
+  "name": "compaction-repair",
+  "version": "0.4.0",
   "description": "Makes details that compaction dropped available again: a searchable archive of the earlier session, with matching excerpts added to each prompt.",
-  "repository": "https://github.com/milind-nair/compaction",
+  "repository": "https://github.com/milind-nair/compaction-repair",
   "license": "MIT",
   "userConfig": {
     "recall": {

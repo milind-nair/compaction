@@ -12,7 +12,7 @@ It still exists, because Claude Code saves the full transcript on disk. In half 
 
 ## What the plugin does
 
-After a compaction, compaction-guard writes the earlier session out as plain text files, one per tool result, and tells Claude where they are. Each time you send a prompt, it searches those files for matching passages and adds up to 6,000 characters of them.
+After a compaction, compaction-repair writes the earlier session out as plain text files, one per tool result, and tells Claude where they are. Each time you send a prompt, it searches those files for matching passages and adds up to 6,000 characters of them.
 
 The search matches words, gives whole identifiers the most weight and makes no model calls. A session that has not been compacted gets nothing added.
 

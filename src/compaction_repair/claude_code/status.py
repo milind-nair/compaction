@@ -33,7 +33,7 @@ def last_error(root: Path) -> str:
 
 
 def main(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog="compaction-guard status")
+    parser = argparse.ArgumentParser(prog="compaction-repair status")
     parser.add_argument("--data-dir", help="state directory (default: the plugin's)")
     parser.add_argument("--session", help="session id (default: most recently active)")
     args = parser.parse_args(argv)
