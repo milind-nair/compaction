@@ -1,4 +1,4 @@
-"""A small chat loop with compaction-guard wrapped around it.
+"""A small chat loop with compaction-repair wrapped around it.
 
     pip install -e ".[api]"
     ant auth login   # or set ANTHROPIC_API_KEY

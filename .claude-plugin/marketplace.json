@@ -4,9 +4,12 @@
   "owner": {
     "name": "milind-nair"
   },
+  "renames": {
+    "compaction-guard": "compaction-repair"
+  },
   "plugins": [
     {
-      "name": "compaction-guard",
+      "name": "compaction-repair",
       "source": "./",
       "description": "Makes details that compaction dropped available again, with no model calls"
     }

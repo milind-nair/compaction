@@ -1,7 +1,7 @@
 # compaction-repair
 
 [![PyPI](https://img.shields.io/pypi/v/compaction-repair)](https://pypi.org/project/compaction-repair/)
-[![Tests](https://github.com/milind-nair/compaction/actions/workflows/test.yml/badge.svg)](https://github.com/milind-nair/compaction/actions/workflows/test.yml)
+[![Tests](https://github.com/milind-nair/compaction-repair/actions/workflows/test.yml/badge.svg)](https://github.com/milind-nair/compaction-repair/actions/workflows/test.yml)
 
 After Claude Code compacts a long session, details that only appeared in tool output are gone:
 the p95 from the second load test, the exit code, the old config value. The full transcript is
@@ -20,7 +20,7 @@ making any model calls.
 
 The plugin gains **31 points** over plain Claude Code, with a 95% interval of 21 to 42, on six
 scripted sessions that were not used to build it. An earlier test on six other sessions showed a smaller gain (+11 points), below the
-bar set for it. [Both tests, their rules and their limits](https://github.com/milind-nair/compaction/tree/main/bench/recall) are in the repo.
+bar set for it. [Both tests, their rules and their limits](https://github.com/milind-nair/compaction-repair/tree/main/bench/recall) are in the repo.
 Facts that you or the agent say outright survive compaction well without any plugin.
 
 The repo also has a **Python library** for your own agent loop. It checks what survived a compaction
@@ -28,14 +28,14 @@ against a ledger of important items and puts back what is missing.
 
 ## Install
 
-There are two ways to use it, and they have different names:
+The plugin and the library share the name `compaction-repair`, and each works without the other:
 
-| For | Name | Install |
+| For | What | Install |
 | --- | --- | --- |
-| Claude Code | `compaction-guard`, a [plugin](#claude-code-plugin) | `/plugin marketplace add milind-nair/compaction`, then `/plugin install compaction-guard@compaction` |
-| Your own agent loop | `compaction-repair`, a [Python library](#python-library) | `pip install "compaction-repair[api]"` |
+| Claude Code | A [plugin](#claude-code-plugin) | `/plugin marketplace add milind-nair/compaction-repair`, then `/plugin install compaction-repair@compaction` |
+| Your own agent loop | A [Python library](#python-library) | `pip install "compaction-repair[api]"` |
 
-The plugin does not need the Python package. The `compaction-guard` package on PyPI is a
+The plugin was called `compaction-guard` up to version 0.3.0. The PyPI package with that name is a
 different project by another author.
 
 ## Claude Code plugin
@@ -43,13 +43,13 @@ different project by another author.
 The plugin needs Python 3.9 or newer on your `PATH` and no Python packages.
 
 ```
-/plugin marketplace add milind-nair/compaction
-/plugin install compaction-guard@compaction
+/plugin marketplace add milind-nair/compaction-repair
+/plugin install compaction-repair@compaction
 ```
 
 To try a local checkout instead, run `claude --plugin-dir /path/to/compaction`.
 
-`/compaction-guard:status` shows where the archive is and how often excerpts were added.
+`/compaction-repair:status` shows where the archive is and how often excerpts were added.
 
 | Hook | What happens |
 | --- | --- |
@@ -62,7 +62,7 @@ To try a local checkout instead, run `claude --plugin-dir /path/to/compaction`.
   can also search the archive itself.
 - A session that has not been compacted gets nothing added.
 
-Options (`/plugin configure compaction-guard@compaction`, or `COMPACTION_GUARD_<NAME>`
+Options (`/plugin configure compaction-repair@compaction`, or `COMPACTION_GUARD_<NAME>`
 environment variables):
 
 | Option | Default | Meaning |
@@ -79,7 +79,7 @@ environment variables):
 - On Windows without Git Bash, idle hooks still start Python.
 
 A longer account of the problem and the tests is in
-[`docs/write-up.md`](https://github.com/milind-nair/compaction/blob/main/docs/write-up.md).
+[`docs/write-up.md`](https://github.com/milind-nair/compaction-repair/blob/main/docs/write-up.md).
 
 ## Python library
 
@@ -109,7 +109,7 @@ guard.probe(messages)                 # optional: can the model still use each i
 
 Compaction strategies are pluggable: `Truncate`, `MaskObservations`, `Summarize`,
 `StructuredState`, or any callable `(messages, llm, instructions="") -> messages`.
-A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction/blob/main/examples/agent_loop.py).
+A runnable loop is in [`examples/agent_loop.py`](https://github.com/milind-nair/compaction-repair/blob/main/examples/agent_loop.py).
 
 The library checks a compaction at three levels: whether an item is still stated (`PresenceVerifier`,
 `HybridVerifier`), whether a model can answer a question about it (`ProbeVerifier`), and whether the
@@ -118,7 +118,7 @@ agent's next actions respect it (`BehaviorChecker`, a prototype).
 It is meant for loops that write short summaries. On six scripted tasks compacted very hard, a
 summary that was verified and repaired met 91% of the final requirements, against 74% for the summary
 alone and 85% when the whole ledger was put back unchecked. It used about 32 model calls per task,
-and the summary alone used 3. The [method, results and limits](https://github.com/milind-nair/compaction/blob/main/bench/README.md) are in the repo. If clearing old tool
+and the summary alone used 3. The [method, results and limits](https://github.com/milind-nair/compaction-repair/blob/main/bench/README.md) are in the repo. If clearing old tool
 output (`MaskObservations`) frees enough room, do that first, because it lost nothing in those tasks.
 
 ## Development
@@ -129,15 +129,15 @@ python -m pytest
 ```
 
 The end-to-end tests run the real `anthropic` SDK and the real `claude` CLI against a local
-mock of the Messages API ([`tests/e2e/mock_api.py`](https://github.com/milind-nair/compaction/blob/main/tests/e2e/mock_api.py)), so they need no
+mock of the Messages API ([`tests/e2e/mock_api.py`](https://github.com/milind-nair/compaction-repair/blob/main/tests/e2e/mock_api.py)), so they need no
 credentials and cost nothing. The Claude Code tests are skipped when `claude` is not
 installed. These tests cover the wiring only, and the benchmarks measure how well a model extracts
 and judges.
 
 To release, update the version in `pyproject.toml`, `src/compaction_repair/__init__.py` and
 `.claude-plugin/plugin.json`, merge that to `main`, and push a tag such as `v0.3.0` on it. The
-[`publish`](https://github.com/milind-nair/compaction/blob/main/.github/workflows/publish.yml) workflow tests that commit and publishes it to PyPI.
+[`publish`](https://github.com/milind-nair/compaction-repair/blob/main/.github/workflows/publish.yml) workflow tests that commit and publishes it to PyPI.
 
 ## License
 
-[MIT](https://github.com/milind-nair/compaction/blob/main/LICENSE)
+[MIT](https://github.com/milind-nair/compaction-repair/blob/main/LICENSE)

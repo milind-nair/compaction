@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "compaction-repair"
-version = "0.3.0"
+version = "0.4.0"
 description = "Checks what survived context compaction and puts back what was lost."
 readme = "README.md"
 license = "MIT"
@@ -17,8 +17,8 @@ api = ["anthropic>=1.0; python_version >= '3.10'"]
 dev = ["anthropic>=1.0; python_version >= '3.10'", "pytest>=8"]
 
 [project.urls]
-Repository = "https://github.com/milind-nair/compaction"
-Issues = "https://github.com/milind-nair/compaction/issues"
+Repository = "https://github.com/milind-nair/compaction-repair"
+Issues = "https://github.com/milind-nair/compaction-repair/issues"
 
 # Only the library: a build from a working folder must not pick up local files or the benchmark data.
 [tool.hatch.build.targets.sdist]

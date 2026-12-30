@@ -1,1 +1,1 @@
-"""Claude Code adapter: the hook handlers behind the compaction-guard plugin."""
+"""Claude Code adapter: the hook handlers behind the compaction-repair plugin."""
